@@ -1956,6 +1956,11 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
   </div>
   <div id="adminUsersPanel" class="panel" style="display:none;padding:14px;margin-top:16px">
     <h3 style="margin:0 0 10px">👥 УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ</h3>
+    <div style="padding:11px;margin:0 0 12px;border:1px solid #8a405e;border-radius:13px;background:linear-gradient(135deg,#291426,#171326)">
+      <b style="display:block;color:#ffb4cc;font-size:11px;margin-bottom:5px">⚠ МАССОВОЕ УПРАВЛЕНИЕ ЭКОНОМИКОЙ</b>
+      <small style="display:block;color:#c7afc1;font-size:9px;line-height:1.45;margin-bottom:9px">Обнулить балансы всех пользователей и очистить их активные инвентари. Аккаунты, реферальные связи и история операций сохраняются.</small>
+      <button class="secondary-btn danger" style="width:100%" onclick="adminResetAllEconomy()">ОБНУЛИТЬ БАЛАНСЫ И ИНВЕНТАРИ ВСЕХ</button>
+    </div>
     <div class="admin-user-search"><input class="trade-input" id="adminUserSearch" placeholder="Telegram ID, username или имя" onkeydown="if(event.key==='Enter')searchAdminUsers()"><button class="secondary-btn" onclick="searchAdminUsers()">НАЙТИ</button></div>
     <div id="adminUserResults" class="admin-task-list"><div class="muted">Введи Telegram ID или никнейм либо нажми «Найти» для последних пользователей.</div></div>
     <div id="adminUserDetail" class="admin-user-detail" style="display:none"></div>
@@ -8090,6 +8095,19 @@ async function saveProfilePreference(key,value){try{const current={};const ids={
 function promptInstallApp(){if(window.__jakoniInstallPrompt){window.__jakoniInstallPrompt.prompt();window.__jakoniInstallPrompt=null;return;}notify(/iphone|ipad|ipod/i.test(navigator.userAgent)?'На iPhone: нажми «Поделиться» в Safari → «На экран Домой».':'Открой меню браузера и выбери «Установить приложение» или «Добавить на главный экран».');}
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();window.__jakoniInstallPrompt=e;});
 document.addEventListener('click',e=>{if(window.jakoniSoundEnabled===false)return;const b=e.target.closest('button');if(!b||b.disabled)return;try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;const c=new C(),o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=620;g.gain.setValueAtTime(.025,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.045);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+.05);o.onended=()=>c.close();}catch(_){}} ,{passive:true});
+async function adminResetAllEconomy(){
+  if(!profile?.is_admin){notify('Нет доступа');return;}
+  if(!confirm('ВНИМАНИЕ! Обнулить балансы ВСЕХ пользователей и очистить все активные инвентари? Аккаунты и реферальные связи останутся.'))return;
+  const phrase=window.prompt('Для подтверждения введи RESET ALL USERS');
+  if(phrase!=='RESET ALL USERS'){notify('Операция отменена: подтверждение не совпало');return;}
+  try{
+    const d=await api('/api/admin/users/reset-economy','POST',{confirmation:phrase});
+    notify('Готово: балансы обнулены у '+Number(d.users_changed||0)+' пользователей, предметов очищено: '+Number(d.inventory_cleared||0));
+    await loadAdminAnalytics();
+    if(typeof searchAdminUsers==='function')await searchAdminUsers(adminUsersPage||0);
+  }catch(e){notify(e.message||'Не удалось обнулить экономику');}
+}
+
 async function adminAdjustBalance(id,direction){const amount=Number(document.getElementById('adminBalanceAmount')?.value||0),reason=String(document.getElementById('adminBalanceReason')?.value||'').trim();if(!(amount>0)||!reason){notify('Укажи сумму и причину');return;}if(!confirm((direction==='add'?'Начислить ':'Списать ')+amount+' 🌑 пользователю '+id+'?'))return;try{const d=await api('/api/admin/users/'+Number(id)+'/balance','POST',{direction,amount,reason});notify('Баланс обновлён: '+featureMoney(d.balance_cents)+' 🌑');await openAdminUser(id);}catch(e){notify(e.message||'Не удалось изменить баланс');}}
 </script>
 <script id="jakoni-feature-hub-script">
