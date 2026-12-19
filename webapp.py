@@ -2341,6 +2341,18 @@ async def me(user=Depends(authorized_user)):
 
         bal, earned, created, active = row
 
+        # Profile counters must come from the persistent game-action log.
+        # Earlier versions did not return these keys at all, so the UI silently
+        # displayed its fallback value (0) even when users had played.
+        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game IN ('case','promo_case')", (uid,))
+        opened_cases = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game IN ('upgrade','mystery_upgrade')", (uid,))
+        upgrade_count = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='contract'", (uid,))
+        contract_count = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute("SELECT COUNT(*) FROM user_inventory WHERE user_id=? AND status='available'", (uid,))
+        skin_count = int((await cur.fetchone())[0] or 0)
+
         cur = await con.execute(
             '''
             SELECT COUNT(*)
@@ -2401,6 +2413,10 @@ async def me(user=Depends(authorized_user)):
         'balance_cents': bal,
         'earned_cents': earned,
         'is_active': bool(active),
+        'skin_count': skin_count,
+        'opened_cases': opened_cases,
+        'upgrade_count': upgrade_count,
+        'contract_count': contract_count,
         'referrals': refs,
         'referrals_total': total_refs,
         'referral_earned_cents': referral_earned,
@@ -5832,6 +5848,39 @@ async def admin_audit_log(limit:int=60,user=Depends(authorized_user)):
     return {'items':rows}
 
 
+@app.post('/api/admin/users/reset-economy')
+async def admin_reset_all_user_economy(payload:dict,user=Depends(authorized_user)):
+    """Zero all user balances and clear active inventories, preserving accounts and history."""
+    require_admin(user)
+    confirmation=str(payload.get('confirmation') or '').strip()
+    if confirmation != 'RESET ALL USERS':
+        raise HTTPException(400,'Подтверди операцию: RESET ALL USERS')
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH, timeout=60) as con:
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT COUNT(*),COALESCE(SUM(balance_cents),0) FROM users WHERE balance_cents<>0')
+        users_changed,total_balance=await cur.fetchone()
+        # Keep ledger and inventory rows for traceability; only clear current state.
+        cur=await con.execute('SELECT user_id,balance_cents FROM users WHERE balance_cents<>0')
+        balances=await cur.fetchall()
+        await con.executemany(
+            "INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)",
+            [(int(uid),-int(balance or 0),'Массовое обнуление баланса администратором') for uid,balance in balances]
+        )
+        await con.execute('UPDATE users SET balance_cents=0 WHERE balance_cents<>0')
+        cur=await con.execute("UPDATE user_inventory SET status='admin_removed' WHERE status='available'")
+        inventory_cleared=int(cur.rowcount or 0)
+        await ensure_admin_audit_schema(con)
+        await con.execute(
+            'INSERT INTO app_admin_audit(admin_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)',
+            (int(user['id']),'global_economy_reset',0,
+             f'Обнулены балансы у {int(users_changed)} пользователей; списано {int(total_balance or 0)} cents; очищено предметов: {inventory_cleared}. Аккаунты, рефералы и история сохранены.',now)
+        )
+        await con.commit()
+    return {'ok':True,'users_changed':int(users_changed or 0),'inventory_cleared':inventory_cleared,
+            'balance_cleared_cents':int(total_balance or 0)}
+
+
 @app.post('/api/admin/users/{user_id}/balance')
 async def admin_adjust_user_balance(user_id:int,payload:dict,user=Depends(authorized_user)):
     """Безопасная ручная корректировка баланса: сумма в 🌑, обязательная причина."""
@@ -7062,72 +7111,79 @@ async def join_referral_race(user=Depends(authorized_user)):
 async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
     mode = 'all' if mode == 'all' else 'weekly'
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        await touch_app_user_profile(con, user)
-        cur = await con.execute('SELECT 1 FROM race_participants WHERE user_id=?', (uid,))
-        joined = bool(await cur.fetchone())
-        cur = await con.execute('SELECT started_at,ends_at,active FROM race_settings WHERE id=1')
-        cfg = await cur.fetchone() or (0,0,0)
-        now = time.time()
-        active = bool(cfg[2]) and now < float(cfg[1] or 0)
-        if bool(cfg[2]) and not active:
-            await con.execute('UPDATE race_settings SET active=0 WHERE id=1'); await con.commit()
-        if active or float(cfg[1] or 0) > 0:
-            date_filter = "AND CAST(strftime('%s',r.created_at) AS INTEGER) <= ? AND CAST(strftime('%s',r.created_at) AS INTEGER) >= MAX(?,CAST(rp.joined_at AS INTEGER))"
-            date_params = (int(cfg[1]), int(cfg[0]))
-        elif mode == 'weekly':
-            date_filter = "AND datetime(r.created_at) >= datetime('now','-7 days')"
-            date_params = ()
-        else:
-            date_filter = ''
-            date_params = ()
-        cur = await con.execute(f"""SELECT rp.user_id,
-                COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
-                COALESCE(p.username,''),COALESCE(p.photo_url,''),COUNT(r.user_id) AS refs,
-                COALESCE(rp.extra_referrals,0),COALESCE(rp.extra_points,0)
-            FROM race_participants rp
-            JOIN users u ON u.user_id=rp.user_id AND u.is_active=1
-            LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
-            LEFT JOIN users r ON r.referrer_id=rp.user_id AND r.is_active=1
-                AND EXISTS (SELECT 1 FROM app_user_profiles rprof WHERE rprof.user_id=r.user_id AND rprof.last_seen_at>=?) {date_filter}
-            GROUP BY rp.user_id,p.display_name,p.username,p.photo_url,rp.extra_referrals,rp.extra_points
-            ORDER BY (refs+COALESCE(rp.extra_referrals,0)) DESC,
-                     (refs*100+COALESCE(rp.extra_referrals,0)*100+COALESCE(rp.extra_points,0)) DESC,
-                     rp.joined_at ASC LIMIT 50""", (now - 3*86400,) + date_params)
-        rows = await cur.fetchall()
-        cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place LIMIT 10')
-        prizes = await cur.fetchall()
-    prize_map = {int(x[0]): x for x in prizes}
-    leaderboard = []
-    for i, row in enumerate(rows):
-        place = i + 1
-        raw_name = (row[1] or row[2] or 'Участник').strip()
-        # Показываем только первое слово Telegram-имени, как в макете.
-        display_name = raw_name if raw_name else (row[2] or 'Участник')
-        prize = prize_map.get(place, (place, 0, 'coins', '', ''))
-        refs = int(row[4] or 0) + int(row[5] or 0)
-        extra_points = int(row[6] or 0)
-        leaderboard.append({
-            'place': place,
-            'telegram_id': int(row[0]),
-            'name': display_name,
-            'username': row[2] or '',
-            'avatar': row[3] or '',
-            'referrals': refs,
-            'points': refs * 100 + extra_points,
-            'prize_cents': int(prize[1] or 0),
-            'prize_type': prize[2] or 'coins',
-            'skin_name': prize[3] or 'Скин',
-            'skin_image_url': ('/api/skin-image?name=' + quote(str(prize[3] or ''), safe='')) if prize[3] else ''
-        })
-    return {
-        'mode': mode,
-        'joined': joined,
-        'race': {'active':active,'started_at':float(cfg[0] or 0),'ends_at':float(cfg[1] or 0),'remaining_seconds':max(0,int(float(cfg[1] or 0)-now))},
-        'leaderboard': leaderboard,
-        'prizes': [{'place': p, 'reward_cents': v, 'prize_type': t or 'coins', 'skin_name': sn or '', 'skin_image_url': ('/api/skin-image?name=' + quote(str((prize_map.get(int(p)) or (0,0,'','',''))[3] or ''), safe='')) if (prize_map.get(int(p)) or (0,0,'','',''))[3] else ''} for p, v, t, sn, *_ in prizes]
-    }
-
+    try:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+            await touch_app_user_profile(con, user)
+            cur = await con.execute('SELECT 1 FROM race_participants WHERE user_id=?', (uid,))
+            joined = bool(await cur.fetchone())
+            cur = await con.execute('SELECT started_at,ends_at,active FROM race_settings WHERE id=1')
+            cfg = await cur.fetchone() or (0,0,0)
+            now = time.time()
+            active = bool(cfg[2]) and now < float(cfg[1] or 0)
+            if bool(cfg[2]) and not active:
+                await con.execute('UPDATE race_settings SET active=0 WHERE id=1'); await con.commit()
+            # Count every account that actually started the bot via the referral link.
+            # Do not require is_active or a recent Mini App visit: those filters hid
+            # registered referrals who had not passed subscription checks or returned.
+            if mode == 'all':
+                date_filter = ''
+                date_params = ()
+            elif float(cfg[0] or 0) > 0 and float(cfg[1] or 0) > 0:
+                date_filter = "AND datetime(r.created_at) >= datetime(MAX(?,CAST(rp.joined_at AS INTEGER)), 'unixepoch') AND datetime(r.created_at) <= datetime(?, 'unixepoch')"
+                date_params = (int(cfg[0]), int(cfg[1]))
+            else:
+                date_filter = "AND datetime(r.created_at) >= datetime('now','-7 days')"
+                date_params = ()
+            cur = await con.execute(f"""SELECT rp.user_id,
+                    COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
+                    COALESCE(p.username,''),COALESCE(p.photo_url,''),COUNT(r.user_id) AS refs,
+                    COALESCE(rp.extra_referrals,0),COALESCE(rp.extra_points,0)
+                FROM race_participants rp
+                JOIN users u ON u.user_id=rp.user_id
+                LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
+                LEFT JOIN users r ON r.referrer_id=rp.user_id {date_filter}
+                GROUP BY rp.user_id,p.display_name,p.username,p.photo_url,rp.extra_referrals,rp.extra_points
+                ORDER BY (refs+COALESCE(rp.extra_referrals,0)) DESC,
+                         (refs*100+COALESCE(rp.extra_referrals,0)*100+COALESCE(rp.extra_points,0)) DESC,
+                         rp.joined_at ASC LIMIT 50""", date_params)
+            rows = await cur.fetchall()
+            cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place LIMIT 10')
+            prizes = await cur.fetchall()
+        prize_map = {int(x[0]): x for x in prizes}
+        leaderboard = []
+        for i, row in enumerate(rows):
+            place = i + 1
+            raw_name = (row[1] or row[2] or 'Участник').strip()
+            # Показываем только первое слово Telegram-имени, как в макете.
+            display_name = raw_name if raw_name else (row[2] or 'Участник')
+            prize = prize_map.get(place, (place, 0, 'coins', '', ''))
+            refs = int(row[4] or 0) + int(row[5] or 0)
+            extra_points = int(row[6] or 0)
+            leaderboard.append({
+                'place': place,
+                'telegram_id': int(row[0]),
+                'name': display_name,
+                'username': row[2] or '',
+                'avatar': row[3] or '',
+                'referrals': refs,
+                'points': refs * 100 + extra_points,
+                'prize_cents': int(prize[1] or 0),
+                'prize_type': prize[2] or 'coins',
+                'skin_name': prize[3] or 'Скин',
+                'skin_image_url': ('/api/skin-image?name=' + quote(str(prize[3] or ''), safe='')) if prize[3] else ''
+            })
+        return {
+            'mode': mode,
+            'joined': joined,
+            'race': {'active':active,'started_at':float(cfg[0] or 0),'ends_at':float(cfg[1] or 0),'remaining_seconds':max(0,int(float(cfg[1] or 0)-now))},
+            'leaderboard': leaderboard,
+            'prizes': [{'place': p, 'reward_cents': v, 'prize_type': t or 'coins', 'skin_name': sn or '', 'skin_image_url': ('/api/skin-image?name=' + quote(str((prize_map.get(int(p)) or (0,0,'','',''))[3] or ''), safe='')) if (prize_map.get(int(p)) or (0,0,'','',''))[3] else ''} for p, v, t, sn, *_ in prizes]
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f'[JAKONI_RACE_API_FAILED] user={uid} mode={mode}: {type(exc).__name__}: {exc}', flush=True)
+        raise HTTPException(500, 'Не удалось загрузить таблицу реферальной гонки') from exc
 
 @app.post('/api/promocode/redeem')
 async def redeem_promocode(payload: dict, user=Depends(authorized_user)):
@@ -9924,19 +9980,19 @@ async def finalize_expired_referral_race(con, now=None):
         if int(cfg[2] or 0):
             await con.execute('UPDATE race_settings SET active=0 WHERE id=1')
         return None
+    # Use the same referral-counting rules as the live leaderboard.
     cur = await con.execute("""SELECT rp.user_id,
         COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник'),
         COALESCE(p.username,''), COUNT(r.user_id) + COALESCE(rp.extra_referrals,0) AS refs,
         (COUNT(r.user_id)+COALESCE(rp.extra_referrals,0))*100+COALESCE(rp.extra_points,0) AS points
         FROM race_participants rp
-        JOIN users u ON u.user_id=rp.user_id AND u.is_active=1
+        JOIN users u ON u.user_id=rp.user_id
         LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
-        LEFT JOIN users r ON r.referrer_id=rp.user_id AND r.is_active=1
-          AND EXISTS (SELECT 1 FROM app_user_profiles rprof WHERE rprof.user_id=r.user_id AND rprof.last_seen_at>=?)
-          AND CAST(strftime('%s',r.created_at) AS INTEGER)<=?
-          AND CAST(strftime('%s',r.created_at) AS INTEGER)>=MAX(?,CAST(rp.joined_at AS INTEGER))
+        LEFT JOIN users r ON r.referrer_id=rp.user_id
+          AND datetime(r.created_at) >= datetime(MAX(?,CAST(rp.joined_at AS INTEGER)), 'unixepoch')
+          AND datetime(r.created_at) <= datetime(?, 'unixepoch')
         GROUP BY rp.user_id,p.display_name,p.username,rp.extra_referrals,rp.extra_points
-        ORDER BY refs DESC, points DESC, rp.joined_at ASC LIMIT 10""", (now - 3*86400, int(ends_at), int(started_at)))
+        ORDER BY refs DESC, points DESC, rp.joined_at ASC LIMIT 10""", (int(started_at), int(ends_at)))
     rows = await cur.fetchall()
     cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place')
     prize_map = {int(r[0]): r for r in await cur.fetchall()}
