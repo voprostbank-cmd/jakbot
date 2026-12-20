@@ -4753,9 +4753,14 @@ async function loadTasks() {
       try{await withTimeout(fn(),label);}
       catch(e){node.innerHTML=`<div class="muted">${escapeHtml(e.message||label)} <button type="button" class="task-action-btn" onclick="${fn.name}()">ПОВТОРИТЬ</button></div>`;}
     }));
-    // Admin-only panels are isolated from the public task list.
-    for(const fn of [loadAdminTasks,loadAdminSubscriptionCases,loadAdminTaskSubmissions,loadAdminPromos]){
-      try{await withTimeout(Promise.resolve().then(fn),'Загрузка панели администратора',10000);}catch(e){console.warn('[JAKONI tasks]',e);}
+    // Admin-only panels are isolated from the public task list. Resolve optional
+    // loaders by name so a missing/removed panel cannot throw a ReferenceError
+    // and prevent the remaining admin panels from loading.
+    for(const fnName of ['loadAdminTasks','loadAdminSubscriptionCases','loadAdminTaskSubmissions','loadAdminPromos']){
+      const fn=window[fnName];
+      if(typeof fn!=='function') continue;
+      try{await withTimeout(Promise.resolve().then(()=>fn()),'Загрузка панели администратора',10000);}
+      catch(e){console.warn('[JAKONI tasks] '+fnName,e);}
     }
 }
 
@@ -10075,4 +10080,15 @@ document.addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('.li
 #page-cases .jakoni-case-card.case-border-none{border:1px solid transparent!important;box-shadow:none!important}
 #page-cases .jakoni-hit-badge{position:absolute!important;z-index:5!important;top:9px!important;left:9px!important;padding:6px 12px!important;border:1px solid #ffd08a!important;border-radius:8px!important;background:linear-gradient(115deg,#ffef73 0%,#ff9b19 34%,#ff4a00 72%,#c91b00 100%)!important;color:#fff!important;font-size:11px!important;font-weight:1000!important;letter-spacing:1px!important;text-shadow:0 1px 2px #8c2100,0 0 8px #ff7b00!important;box-shadow:0 0 5px #ff9a00,0 0 13px #ff6500,0 0 25px #ff4a0088,inset 0 1px 2px #fff9!important;animation:jakoniHitGlow 1.25s ease-in-out infinite alternate!important}
 @keyframes jakoniHitGlow{from{filter:brightness(1);box-shadow:0 0 5px #ff9a00,0 0 13px #ff6500,0 0 25px #ff4a0088,inset 0 1px 2px #fff9}to{filter:brightness(1.25);box-shadow:0 0 9px #ffd000,0 0 20px #ff6500,0 0 34px #ff4a00,inset 0 1px 3px #fff}}
+</style>
+
+
+<style id="jakoni-race-name-overflow-fix">
+/* Keep long Telegram names inside each podium card on every screen width. */
+#page-race .race-podium-showcase .race-podium-card{min-width:0!important;overflow:hidden!important;}
+#page-race .race-podium-showcase .race-podium-name{display:block!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;flex:0 1 auto!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:normal!important;word-break:normal!important;}
+#page-race .race-podium-showcase .race-podium-card>strong,#page-race .race-podium-showcase .race-podium-card>small{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
+#page-race .home-race-row{min-width:0!important;grid-template-columns:28px 34px minmax(0,1fr) auto!important;}
+#page-race .home-race-row>b{min-width:0!important;display:block!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}
+@media(max-width:390px){#page-race .race-podium-showcase .race-podium-name{font-size:10px!important;}}
 </style>
