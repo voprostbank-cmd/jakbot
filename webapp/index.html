@@ -5142,6 +5142,22 @@ async function adminCreateTask() {
 
 let raceMode = 'weekly';
 let raceLoadVersion = 0;
+let depositRaceTicker = null;
+let depositRaceEndsAtMs = 0;
+function startDepositRaceCountdown(endsAtSeconds, active){
+  if(depositRaceTicker){clearInterval(depositRaceTicker);depositRaceTicker=null;}
+  depositRaceEndsAtMs=Number(endsAtSeconds||0)*1000;
+  const render=()=>{
+    const el=document.getElementById('raceTimerText');if(!el)return;
+    if(!active||!depositRaceEndsAtMs){el.textContent='Гонка не запущена';return;}
+    const left=Math.max(0,Math.ceil((depositRaceEndsAtMs-Date.now())/1000));
+    el.textContent=left>0?'До завершения: '+formatRaceRemaining(left):'Гонка завершена · фиксируем результаты';
+    if(left<=0&&depositRaceTicker){clearInterval(depositRaceTicker);depositRaceTicker=null;setTimeout(()=>{if(raceMode==='deposit')loadDepositRace();},1200);}
+  };
+  render();
+  if(active&&depositRaceEndsAtMs>0)depositRaceTicker=setInterval(render,1000);
+}
+
 function adminShortName(value, limit=42){const full=String(value||'Участник').replace(/\s+/g,' ').trim()||'Участник';const chars=Array.from(full);return {full,short:chars.length>limit?chars.slice(0,Math.max(8,limit-1)).join('')+'…':full};}
 function raceShortName(value, limit=17){
   const full=String(value||'Участник').replace(/\s+/g,' ').trim()||'Участник';
@@ -5241,7 +5257,7 @@ function toggleDepositPrizeType(place){const kind=document.getElementById('depos
 async function adminSaveDepositRacePrizes(){const prizes=Array.from({length:10},(_,i)=>{const place=i+1,kind=document.getElementById('depositPrizeType'+place)?.value||'coins';return {place,prize_type:kind,reward_cents:Math.round(Number(document.getElementById('depositPrize'+place)?.value||0)*100),skin_name:document.getElementById('depositSkin'+place)?.value||''};});try{await api('/api/admin/deposit-race/prizes','PUT',{prizes});notify('Призы гонки деперов сохранены');}catch(e){notify(e.message||'Не удалось сохранить призы');}}
 async function adminStartDepositRace(){const days=Number(document.getElementById('depositRaceDays')?.value||0),hours=Number(document.getElementById('depositRaceHours')?.value||0),minutes=Number(document.getElementById('depositRaceMinutes')?.value||0),seconds=days*86400+hours*3600+minutes*60;if(!Number.isInteger(days)||!Number.isInteger(hours)||!Number.isInteger(minutes)||days<0||hours<0||hours>23||minutes<0||minutes>59||seconds<60||seconds>365*86400){notify('Укажи срок от 1 минуты до 365 дней');return;}if(!confirm('Запустить новую гонку деперов? В зачёт пойдут только депозиты после момента запуска.'))return;try{await api('/api/admin/deposit-race/start','POST',{days,hours,minutes});notify('Гонка деперов запущена');await loadDepositRace();}catch(e){notify(e.message||'Не удалось запустить гонку');}}
 async function adminStopDepositRace(){if(!confirm('Остановить гонку деперов сейчас?'))return;try{await api('/api/admin/deposit-race/stop','POST',{});notify('Гонка деперов остановлена');await loadDepositRace();}catch(e){notify(e.message||'Не удалось остановить гонку');}}
-async function loadDepositRace(requestVersion){const tabRequest=Number.isFinite(requestVersion);const version = tabRequest ? requestVersion : ++raceLoadVersion;const el=document.getElementById('raceTable');if(!el)return;try{const d=await api('/api/deposit-race');if(version!==raceLoadVersion || (tabRequest && raceMode!=='deposit'))return;const rows=d.leaderboard||[],hero=document.getElementById('raceHeroTitle'),desc=document.getElementById('raceHeroDescription');if(hero)hero.innerHTML='ГОНКА<br><span>ДЕПЕРОВ</span>';if(desc)desc.textContent='Пополняй баланс во время гонки. Чем больше общая сумма пополнений — тем выше место в рейтинге.';const join=document.getElementById('raceJoinButton');if(join)join.style.display='none';const invite=document.querySelector('.race-invite-hint');if(invite)invite.style.display='none';const cap=document.getElementById('racePersonalCaption');if(cap)cap.textContent='ТВОЙ РЕЗУЛЬТАТ';const hint=document.getElementById('racePersonalHint');if(hint)hint.textContent='Учитывается сумма пополнений после старта';const timer=document.getElementById('raceTimerText');if(timer)timer.textContent=d.race?.active?'До завершения: '+formatRaceRemaining(Number(d.race.remaining_seconds||0)):'Гонка не запущена';const my=rows.find(x=>Number(x.telegram_id)===Number(profile?.user_id||profile?.id));const place=document.getElementById('raceMyPlace'),points=document.getElementById('raceMyPoints'),status=document.getElementById('raceMyStatus');if(place)place.textContent=my?'#'+my.place:'—';if(points)points.textContent=money(my?.deposit_sum_cents||0)+' 🌑';if(status)status.textContent=d.race?.active?'ИДЁТ':'ЗАВЕРШЕНА';
+async function loadDepositRace(requestVersion){const tabRequest=Number.isFinite(requestVersion);const version = tabRequest ? requestVersion : ++raceLoadVersion;const el=document.getElementById('raceTable');if(!el)return;try{const d=await api('/api/deposit-race');if(version!==raceLoadVersion || (tabRequest && raceMode!=='deposit'))return;const rows=d.leaderboard||[],hero=document.getElementById('raceHeroTitle'),desc=document.getElementById('raceHeroDescription');if(hero)hero.innerHTML='ГОНКА<br><span>ДЕПЕРОВ</span>';if(desc)desc.textContent='Пополняй баланс во время гонки. Чем больше общая сумма пополнений — тем выше место в рейтинге.';const join=document.getElementById('raceJoinButton');if(join)join.style.display='none';const invite=document.querySelector('.race-invite-hint');if(invite)invite.style.display='none';const cap=document.getElementById('racePersonalCaption');if(cap)cap.textContent='ТВОЙ РЕЗУЛЬТАТ';const hint=document.getElementById('racePersonalHint');if(hint)hint.textContent='Учитывается сумма пополнений после старта';startDepositRaceCountdown(d.race?.ends_at,d.race?.active);const my=rows.find(x=>Number(x.telegram_id)===Number(profile?.user_id||profile?.id));const place=document.getElementById('raceMyPlace'),points=document.getElementById('raceMyPoints'),status=document.getElementById('raceMyStatus');if(place)place.textContent=my?'#'+my.place:'—';if(points)points.textContent=money(my?.deposit_sum_cents||0)+' 🌑';if(status)status.textContent=d.race?.active?'ИДЁТ':'ЗАВЕРШЕНА';
  const hintText=document.getElementById('racePersonalHint');
  if(hintText){const sorted=rows.slice().sort((a,b)=>Number(b.deposit_sum_cents||0)-Number(a.deposit_sum_cents||0));const idx=sorted.findIndex(x=>Number(x.telegram_id)===Number(profile?.user_id||profile?.id));if(idx===0)hintText.textContent='Ты сейчас на первом месте — удерживай лидерство!';else if(idx>0){const gap=Math.max(1,Number(sorted[idx-1].deposit_sum_cents||0)-Number(sorted[idx].deposit_sum_cents||0)+100);hintText.textContent='До следующего места осталось '+money(gap)+' 🌑 по сумме пополнений';}else if(sorted.length){hintText.textContent='Пополните ещё на '+money(Number(sorted[0].deposit_sum_cents||0)+100)+' 🌑, чтобы попасть в топ';}else{hintText.textContent='Сделай первое пополнение после старта гонки и попади в рейтинг';}}
  const statusAdmin=document.getElementById('depositRaceAdminStatus');if(statusAdmin)statusAdmin.textContent=d.race?.active?'Гонка идёт · осталось '+formatRaceRemaining(Number(d.race.remaining_seconds||0)):'Гонка депозитеров не запущена';
@@ -10247,7 +10263,9 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
 }
 </style>
 <style>
-#welcomeCaseOverlay{position:fixed;inset:0;z-index:100500;display:none;align-items:center;justify-content:center;padding:18px;background:#05040ddd;backdrop-filter:blur(12px)}
+body.welcome-pending #app{visibility:hidden!important;pointer-events:none!important}
+body.welcome-pending #jakoniSplash{display:none!important}
+#welcomeCaseOverlay{position:fixed;inset:0;z-index:100500;display:none;align-items:center;justify-content:center;padding:18px;background:#05040df5;backdrop-filter:blur(14px)}
 #welcomeCaseOverlay.show{display:flex}
 #welcomeCaseCard{width:min(100%,520px);max-height:92dvh;overflow:auto;border:1px solid #a34cff;border-radius:27px;padding:22px;background:radial-gradient(ellipse at 50% 0%,#54258c66,transparent 48%),linear-gradient(155deg,#211637,#0d0b1c 75%);box-shadow:0 0 55px #8a2cff30;color:#fff}
 #welcomeCaseCard .wc-kicker{font-size:11px;letter-spacing:2px;color:#d49cff;font-weight:900;text-transform:uppercase}
@@ -10255,7 +10273,7 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
 #welcomeCaseCard .wc-sub{font-size:13px;color:#b9aecb;line-height:1.45}
 #welcomeCaseCard .wc-art{height:185px;display:grid;place-items:center;position:relative;margin:10px 0 15px}
 #welcomeCaseCard .wc-art:before{content:"";position:absolute;width:190px;height:140px;border-radius:50%;background:#a22dff33;filter:blur(32px)}
-#welcomeCaseCard .wc-chest{width:180px;height:150px;position:relative;filter:drop-shadow(0 16px 18px #0009);animation:wcFloat 3s ease-in-out infinite}
+#welcomeCaseCard .wc-chest{width:210px;height:170px;position:relative;object-fit:contain;filter:drop-shadow(0 16px 18px #0009);animation:wcFloat 3s ease-in-out infinite}
 @keyframes wcFloat{50%{transform:translateY(-8px)}}
 #welcomeCaseCard .wc-button{width:100%;border:0;border-radius:17px;padding:16px 18px;color:#fff;font-weight:1000;font-size:15px;background:linear-gradient(100deg,#782cff,#c12cff);box-shadow:0 9px 26px #8d28ff44}
 #welcomeCaseCard .wc-button:disabled{opacity:.55}
@@ -10264,7 +10282,12 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
 #welcomeCaseCard .wc-skin img{width:42px;height:35px;object-fit:contain}
 #welcomeCaseCard .wc-skin b{font-size:11px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #welcomeCaseCard .wc-skin small{font-size:10px;color:#d8b5ff}
-#welcomeCaseCard .wc-roulette{height:104px;overflow:hidden;border:1px solid #a34cff;border-radius:16px;background:#080713;position:relative;margin:20px 0;mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}\n#welcomeCaseCard .wc-roulette:after{content:'';position:absolute;left:50%;top:0;bottom:0;width:2px;background:#e4b5ff;box-shadow:0 0 12px #c34cff}\n#welcomeCaseCard .wc-roulette-track{height:100%;display:flex;align-items:center;gap:8px;will-change:transform;transition:transform 2.8s cubic-bezier(.08,.72,.08,1)}\n#welcomeCaseCard .wc-roulette-item{flex:0 0 92px;height:78px;border:1px solid #ffffff20;border-radius:11px;background:#ffffff0b;display:grid;place-items:center;padding:5px}\n#welcomeCaseCard .wc-roulette-item img{width:80px;height:52px;object-fit:contain}\n#welcomeCaseCard .wc-result{text-align:center;padding:12px 0}
+#welcomeCaseCard .wc-roulette{height:104px;overflow:hidden;border:1px solid #a34cff;border-radius:16px;background:#080713;position:relative;margin:20px 0;mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
+#welcomeCaseCard .wc-roulette:after{content:'';position:absolute;left:50%;top:0;bottom:0;width:2px;background:#e4b5ff;box-shadow:0 0 12px #c34cff}
+#welcomeCaseCard .wc-roulette-track{height:100%;display:flex;align-items:center;gap:8px;will-change:transform;transition:transform 2.8s cubic-bezier(.08,.72,.08,1)}
+#welcomeCaseCard .wc-roulette-item{flex:0 0 92px;height:78px;border:1px solid #ffffff20;border-radius:11px;background:#ffffff0b;display:grid;place-items:center;padding:5px}
+#welcomeCaseCard .wc-roulette-item img{width:80px;height:52px;object-fit:contain}
+#welcomeCaseCard .wc-result{text-align:center;padding:12px 0}
 #welcomeCaseCard .wc-result img{width:190px;height:140px;object-fit:contain;filter:drop-shadow(0 0 22px #a83cff66)}
 #welcomeCaseCard .wc-result h3{font-size:20px;margin:6px 0}
 #welcomeCaseCard .wc-channel{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid #65428b;border-radius:13px;margin:8px 0;background:#ffffff08}
@@ -10274,11 +10297,12 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
 <div id="welcomeCaseOverlay" aria-hidden="true"><div id="welcomeCaseCard" role="dialog" aria-modal="true" aria-labelledby="welcomeCaseTitle"><div id="welcomeCaseContent"></div></div></div>
 <script>
 (function(){
+ document.body.classList.add('welcome-pending');
  let welcomeData=null, welcomeBusy=false;
  const overlay=()=>document.getElementById('welcomeCaseOverlay');
  const content=()=>document.getElementById('welcomeCaseContent');
  const esc=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- const chest=`<svg class="wc-chest" viewBox="0 0 220 180" aria-hidden="true"><defs><linearGradient id="wcMetal" x2="0" y2="1"><stop stop-color="#d7a8ff"/><stop offset=".45" stop-color="#7925c8"/><stop offset="1" stop-color="#34105f"/></linearGradient><linearGradient id="wcLid" x2="0" y2="1"><stop stop-color="#f1d2ff"/><stop offset="1" stop-color="#7425bd"/></linearGradient></defs><path d="M35 65Q35 28 72 28h76q37 0 37 37v20H35Z" fill="url(#wcLid)" stroke="#f2d5ff" stroke-width="4"/><path d="M24 82h172v76H24z" rx="12" fill="url(#wcMetal)" stroke="#d8a8ff" stroke-width="4"/><path d="M24 91h172M42 110v33m136-33v33" stroke="#f0d7ff" stroke-width="5" opacity=".5"/><path d="M91 87h38v43H91z" rx="7" fill="#f3c7ff" stroke="#fff" stroke-width="3"/><path d="M110 97v24m-10-12h20" stroke="#6b20a8" stroke-width="5" stroke-linecap="round"/><path d="m110 8 7 15 16 2-12 11 3 16-14-8-14 8 3-16-12-11 16-2z" fill="#e6b7ff"/></svg>`;
+ const chest=`<img class="wc-chest" src="/static/assets/cases/case-farm.png" alt="Приветственный кейс" onerror="this.style.display='none'">`;
  function show(){overlay().classList.add('show');overlay().setAttribute('aria-hidden','false');}
  function hide(){overlay().classList.remove('show');overlay().setAttribute('aria-hidden','true');}
  function drawReady(){
@@ -10287,7 +10311,7 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
   content().querySelector('#wcOpen').onclick=openCase;
  }
  function drawResult(item,animate=false){
-  content().innerHTML=`<div class="wc-kicker">JAKONI UP · ТВОЙ ВЫИГРЫШ</div><h2 id="welcomeCaseTitle">Поздравляем с первым дропом!</h2><div class="wc-result"><img id="wcRewardImage" src="${esc(item.image_url)}" alt=""><h3 id="wcRewardName">${esc(item.name)}</h3><div style="font-size:20px;font-weight:1000;color:#dfb2ff">${(Number(item.value_cents||0)/100).toFixed(2)} ₽</div></div><div class="wc-sub" style="text-align:center">Чтобы забрать скин в инвентарь, подпишись на все три канала.</div><div id="wcChannels">${(welcomeData?.channels||[]).map(c=>`<div class="wc-channel"><b>@${esc(c.channel)}</b><a href="${esc(c.url)}" target="_blank" rel="noopener">ПОДПИСАТЬСЯ ↗</a></div>`).join('')}</div><button class="wc-button" id="wcClaim">ПРОВЕРИТЬ ПОДПИСКУ И ЗАБРАТЬ</button><div class="wc-note" id="wcStatus">После подписки вернись сюда и нажми кнопку проверки.</div>`;
+  content().innerHTML=`<div class="wc-kicker">JAKONI UP · ТВОЙ ВЫИГРЫШ</div><h2 id="welcomeCaseTitle">Поздравляем с первым дропом!</h2><div class="wc-result"><img id="wcRewardImage" src="${esc(item.image_url)}" alt=""><h3 id="wcRewardName">${esc(item.name)}</h3><div style="font-size:20px;font-weight:1000;color:#dfb2ff">${(Number(item.value_cents||0)/100).toFixed(2)} ₽</div></div><div class="wc-sub" style="text-align:center">Чтобы забрать скин в инвентарь, подпишись на все три канала.</div><div id="wcChannels">${(welcomeData?.channels||[]).map(c=>`<div class="wc-channel"><b>@${esc(c.channel)}</b><a href="${esc(c.url)}" target="_blank" rel="noopener">ПОДПИСАТЬСЯ ↗</a></div>`).join('')}</div><button class="wc-button" id="wcClaim">ЗАБРАТЬ СКИН И ПЕРЕЙТИ В JAKONI UP</button><div class="wc-note" id="wcStatus">После подписки вернись сюда и нажми кнопку проверки.</div>`;
   content().querySelector('#wcClaim').onclick=claimReward;
   if(animate){
     const card=content().querySelector('.wc-result');
@@ -10308,7 +10332,7 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
    if(track){const target=10*(100)+50-((overlay().clientWidth-80)/2);requestAnimationFrame(()=>{track.style.transform=`translateX(-${Math.max(0,target)}px)`;});}
    await new Promise(r=>setTimeout(r,3000));
    drawResult(result.item,true);
-  }catch(e){if(btn){btn.disabled=false;btn.textContent='ПОПРОБОВАТЬ ЕЩЁ РАЗ';}else{content().innerHTML=`<div class="wc-sub">${esc(e.message||'Не удалось открыть кейс')}</div><button class="wc-button" onclick="window.jakoniWelcomeRetry()">ПОВТОРИТЬ</button>`;}}
+  }catch(e){content().innerHTML=`<div class="wc-kicker">JAKONI UP · ПРИВЕТСТВИЕ</div><h2 id="welcomeCaseTitle">Не удалось открыть кейс</h2><div class="wc-sub" style="text-align:center">${esc(e.message||'Каталог временно недоступен. Попробуй ещё раз.')}</div><button class="wc-button" onclick="window.jakoniWelcomeRetry()">ПОВТОРИТЬ ОТКРЫТИЕ</button>`;}
   finally{welcomeBusy=false;}
  }
  async function claimReward(){
@@ -10319,28 +10343,34 @@ async function deleteCaseBuilder(id){if(!confirm('Удалить созданн�
    const r=await api('/api/welcome-case/claim','POST',{});
    if(!r.ok){
     if(status)status.textContent='Не найдена подписка: '+(r.missing||[]).map(x=>'@'+x.channel).join(', ')+'. Подпишись и повтори проверку.';
-    if(btn){btn.disabled=false;btn.textContent='ПРОВЕРИТЬ ПОДПИСКУ И ЗАБРАТЬ';}
+    if(btn){btn.disabled=false;btn.textContent='ЗАБРАТЬ СКИН И ПЕРЕЙТИ В JAKONI UP';}
     return;
    }
-   content().innerHTML=`<div class="wc-result"><div style="font-size:52px;color:#b6ffcf">✓</div><h2 id="welcomeCaseTitle">Скин добавлен в инвентарь!</h2><img src="${esc(r.item?.image_url||welcomeData.item?.image_url||'')}" alt=""><h3>${esc(r.item?.name||welcomeData.item?.name||'Твой скин')}</h3><div class="wc-sub">Приветственный подарок успешно получен. Хорошей игры!</div><button class="wc-button" id="wcDone">ПРОДОЛЖИТЬ</button></div>`;
-   content().querySelector('#wcDone').onclick=()=>{hide();if(typeof loadProfile==='function')loadProfile();if(typeof loadMe==='function')loadMe();};
+   hide();
+   document.body.classList.remove('welcome-pending');
+   if(typeof showPage==='function')showPage('home');
+   if(typeof loadProfile==='function')Promise.resolve(loadProfile()).catch(()=>{});
+   if(typeof loadMe==='function')Promise.resolve(loadMe()).catch(()=>{});
+   if(typeof loadInventory==='function')Promise.resolve(loadInventory()).catch(()=>{});
+   notify('Приветственный скин добавлен в инвентарь! Добро пожаловать в JAKONI UP.');
   }catch(e){
    if(status)status.textContent=e.message||'Не удалось проверить подписку. Попробуй ещё раз.';
-   if(btn){btn.disabled=false;btn.textContent='ПРОВЕРИТЬ ПОДПИСКУ И ЗАБРАТЬ';}
+   if(btn){btn.disabled=false;btn.textContent='ЗАБРАТЬ СКИН И ПЕРЕЙТИ В JAKONI UP';}
   }finally{welcomeBusy=false;}
  }
  window.jakoniWelcomeRetry=()=>{drawReady();};
  async function initWelcomeCase(){
-  if(!INIT_DATA||typeof api!=='function')return;
+  if(!INIT_DATA||typeof api!=='function'){document.body.classList.remove('welcome-pending');return;}
+  content().innerHTML='<div class="wc-kicker">JAKONI UP · ПРИВЕТСТВИЕ</div><h2 id="welcomeCaseTitle">Готовим твой первый кейс…</h2><div class="wc-art"><img class="wc-chest" src="/static/assets/cases/case-farm.png" alt=""></div><div class="wc-sub" style="text-align:center">Загружаем каталог скинов и проверяем доступ к подарку.</div>';
+  show();
   try{
    const d=await api('/api/welcome-case/status');
-   if(!d.eligible)return;
+   if(!d.eligible){hide();document.body.classList.remove('welcome-pending');return;}
    welcomeData=d;
    if(d.status==='opened'&&d.item)drawResult(d.item,false);else drawReady();
-   show();
-  }catch(e){console.warn('[JAKONI] welcome case unavailable',e);}
+  }catch(e){hide();document.body.classList.remove('welcome-pending');console.warn('[JAKONI] welcome case unavailable',e);}
  }
- document.addEventListener('DOMContentLoaded',()=>setTimeout(initWelcomeCase,1800),{once:true});
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(initWelcomeCase,250),{once:true});else setTimeout(initWelcomeCase,250);
 })();
 </script>
 
