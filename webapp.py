@@ -6408,6 +6408,12 @@ async def ensure_task_schema(con):
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending', submitted_at REAL NOT NULL, reviewed_at REAL NOT NULL DEFAULT 0,
         UNIQUE(user_id,task_id))""")
+    cur = await con.execute('PRAGMA table_info(task_submissions)')
+    submission_cols = {row[1] for row in await cur.fetchall()}
+    if 'screenshots_json' not in submission_cols:
+        await con.execute("ALTER TABLE task_submissions ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'")
+    if 'review_note' not in submission_cols:
+        await con.execute("ALTER TABLE task_submissions ADD COLUMN review_note TEXT NOT NULL DEFAULT ''")
     await con.execute("""CREATE TABLE IF NOT EXISTS task_claims (
         user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
         claimed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -6811,6 +6817,42 @@ async def get_tasks(user=Depends(authorized_user)):
     except Exception as exc:
         print(f'[JAKONI] GET /api/tasks failed: {type(exc).__name__}: {exc}')
         raise HTTPException(500, 'Не удалось загрузить задания. Проверь схему app_tasks/task_claims в SQLite.')
+
+
+@app.post('/api/tasks/{task_id:int}/submit-proof')
+async def submit_task_proof(task_id:int,payload:dict,user=Depends(authorized_user)):
+    uid=int(user['id'])
+    images=payload.get('screenshots') or []
+    if not isinstance(images,list) or not 1 <= len(images) <= 3:
+        raise HTTPException(400,'Прикрепи от 1 до 3 скриншотов')
+    saved=[]
+    import uuid
+    folder=WEB_DIR/'task-proofs'; folder.mkdir(parents=True,exist_ok=True)
+    for item in images:
+        if not isinstance(item,str) or ',' not in item:
+            raise HTTPException(400,'Некорректный файл скриншота')
+        try: header,encoded=item.split(',',1); raw=base64.b64decode(encoded,validate=True)
+        except Exception: raise HTTPException(400,'Не удалось прочитать скриншот')
+        is_png=raw.startswith(b'\x89PNG\r\n\x1a\n'); is_jpg=raw.startswith(b'\xff\xd8\xff')
+        if not (is_png or is_jpg): raise HTTPException(400,'Поддерживаются только PNG и JPG')
+        if len(raw)>3*1024*1024: raise HTTPException(400,'Каждый скриншот должен быть до 3 МБ')
+        ext='png' if is_png else 'jpg'; name=f'proof_{uid}_{task_id}_{uuid.uuid4().hex[:12]}.{ext}'
+        (folder/name).write_bytes(raw); saved.append('/static/task-proofs/'+name)
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_task_schema(con)
+        cur=await con.execute("SELECT id FROM app_tasks WHERE id=? AND active=1 AND task_type='proof'",(task_id,))
+        if not await cur.fetchone(): raise HTTPException(404,'Задание не найдено или недоступно')
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT status FROM task_submissions WHERE user_id=? AND task_id=?',(uid,task_id)); old=await cur.fetchone()
+        if old and old[0]=='pending':
+            await con.rollback(); raise HTTPException(409,'Заявка уже ожидает проверки')
+        data=json.dumps(saved,ensure_ascii=False)
+        if old:
+            await con.execute("UPDATE task_submissions SET status='pending',submitted_at=?,reviewed_at=0,screenshots_json=?,review_note='' WHERE user_id=? AND task_id=?",(time.time(),data,uid,task_id))
+        else:
+            await con.execute("INSERT INTO task_submissions(user_id,task_id,status,submitted_at,screenshots_json) VALUES(?,?,'pending',?,?)",(uid,task_id,time.time(),data))
+        await con.commit()
+    return {'ok':True,'pending':True,'message':'Скриншоты отправлены. Заявка ожидает проверки администратора.'}
 
 
 @app.post('/api/tasks/{task_id:int}/claim')
@@ -7456,12 +7498,12 @@ async def admin_task_submissions(limit:int=10,offset:int=0,user=Depends(authoriz
         cur=await con.execute("SELECT COUNT(*) FROM task_submissions WHERE status='pending'")
         total=int((await cur.fetchone())[0] or 0)
         cur=await con.execute("""SELECT s.id,s.user_id,s.task_id,t.title,s.submitted_at,
-            COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Игрок')
+            COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Игрок'),COALESCE(s.screenshots_json,'[]')
             FROM task_submissions s JOIN app_tasks t ON t.id=s.task_id
             LEFT JOIN app_user_profiles p ON p.user_id=s.user_id
             WHERE s.status='pending' ORDER BY s.submitted_at ASC LIMIT ? OFFSET ?""",(limit,offset))
         rows=await cur.fetchall()
-    return {'items':[{'id':r[0],'user_id':r[1],'task_id':r[2],'title':r[3],'submitted_at':r[4],'name':r[5]} for r in rows],'total':total,'limit':limit,'offset':offset,'has_more':offset+len(rows)<total}
+    return {'items':[{'id':r[0],'user_id':r[1],'task_id':r[2],'title':r[3],'submitted_at':r[4],'name':r[5], 'screenshots':(json.loads(r[6] or '[]') if r[6] else [])} for r in rows],'total':total,'limit':limit,'offset':offset,'has_more':offset+len(rows)<total}
 
 
 @app.post('/api/admin/task-submissions/{submission_id}')
@@ -7470,6 +7512,7 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
     action=str(payload.get('action','')).lower()
     if action not in ('approve','reject'):
         raise HTTPException(400,'Неизвестное действие')
+    task_title_for_notice='задание'; reward_for_notice='0'
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.execute('BEGIN IMMEDIATE')
@@ -7480,14 +7523,16 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
                 await con.rollback(); raise HTTPException(404,'Заявка уже обработана или не найдена')
             uid,task_id=int(row[0]),int(row[1])
             if action=='approve':
-                cur=await con.execute('SELECT reward_cents FROM app_tasks WHERE id=?',(task_id,))
+                cur=await con.execute('SELECT title,reward_cents FROM app_tasks WHERE id=?',(task_id,))
                 task=await cur.fetchone()
                 if not task:
                     await con.rollback(); raise HTTPException(404,'Задание не найдено')
+                task_title_for_notice=str(task[0] or 'задание')
+                reward_for_notice=str(round(int(task[1] or 0)/100,2))
                 cur=await con.execute('SELECT 1 FROM task_claims WHERE user_id=? AND task_id=?',(uid,task_id))
                 already_claimed=bool(await cur.fetchone())
                 if not already_claimed:
-                    reward=int(task[0] or 0)
+                    reward=int(task[1] or 0)
                     await con.execute('INSERT INTO task_claims(user_id,task_id) VALUES(?,?)',(uid,task_id))
                     balance_cur=await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(reward,reward,uid))
                     if balance_cur.rowcount != 1:
@@ -7495,6 +7540,9 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
                     await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,reward,f'Награда за проверенное задание #{task_id}'))
                 status='approved'
             else:
+                cur=await con.execute('SELECT title FROM app_tasks WHERE id=?',(task_id,))
+                task_row=await cur.fetchone()
+                if task_row: task_title_for_notice=str(task_row[0] or 'задание')
                 status='rejected'
             await con.execute('UPDATE task_submissions SET status=?,reviewed_at=? WHERE id=?',(status,time.time(),submission_id))
             await con.commit()
@@ -7503,6 +7551,15 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
         except Exception as exc:
             await con.rollback(); print(f'[JAKONI] task review failed: {type(exc).__name__}: {exc}')
             raise HTTPException(500,'Не удалось обработать заявку')
+    # Notify the player after the decision; notification failure must not undo the review.
+    try:
+        text = ('✅ Задание «%s» проверено и одобрено. Награда начислена: +%s 🌑' % (task_title_for_notice, reward_for_notice)) if action=='approve' else ('❌ Задание «%s» отклонено администратором. Проверь условия и отправь доказательства повторно.' % task_title_for_notice)
+    except Exception:
+        text = 'Результат проверки задания обновлён.'
+    try:
+        await telegram_bot_api('sendMessage', {'chat_id': uid, 'text': text})
+    except Exception as exc:
+        print(f'[JAKONI] task review notification failed: {type(exc).__name__}: {exc}')
     return {'ok':True,'status':status}
 
 
@@ -7606,7 +7663,7 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
         raise HTTPException(400,'Укажи ссылку на розыгрыш ConcuBot')
     if task_type == 'telegram_subscription' and task_link and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)', task_link):
         raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
-    if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway','concu_giveaway'):
+    if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway','concu_giveaway','proof'):
         raise HTTPException(400,'Неизвестный тип задания')
     if task_type in ('telegram_subscription','telegram_vote','telegram_boost') and not channel:
         raise HTTPException(400,'Для задания укажи @username канала')
