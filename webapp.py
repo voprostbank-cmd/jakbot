@@ -310,6 +310,7 @@ _case_catalog_loaded_at = 0
 _case_catalog_images = {}
 _upgrade_population_task = None
 _upgrade_image_retry_at = 0
+_deposit_race_finalizer_task = None
 
 # JAKONI economy policy. Amounts are stored in cents (1 🌑 = 100 cents).
 PAID_CASE_TARGET_RTP = 0.70       # целевой средний возврат платных кейсов: 70%
@@ -1787,6 +1788,9 @@ async def startup():
     global _upgrade_population_task
     if _upgrade_population_task is None or _upgrade_population_task.done():
         _upgrade_population_task = asyncio.create_task(populate_upgrade_catalog())
+    global _deposit_race_finalizer_task
+    if _deposit_race_finalizer_task is None or _deposit_race_finalizer_task.done():
+        _deposit_race_finalizer_task = asyncio.create_task(_deposit_race_finalizer_loop())
 
 
 async def touch_app_user_profile(con, user):
@@ -3621,32 +3625,16 @@ async def skin_image_proxy(name: str):
 async def cases(user=Depends(authorized_user)):
     await load_custom_cases()
     if _upgrade_population_task is not None and not _upgrade_population_task.done():
-        # The catalogue is populated in the background. The case page has
-        # built-in fallback pools and should render immediately on cold start.
+        # Free-case catalogue depends on the new 2–10 RUB snapshot. Wait for the
+        # one-time LIS import instead of rendering an empty case on cold start.
         try:
-            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=0.25)
-        except (asyncio.TimeoutError, Exception):
-            pass
-    # Do not hide the storefront while the LIS-SKINS/upgrade catalogue is warming up.
-    # The configured paid cases remain available as a fallback until the real-price
-    # catalogue has enough records to rebuild their drop pools.
+            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=150)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, 'Каталог скинов загружается. Обнови страницу через минуту.')
     await ensure_paid_case_catalog()
-    free_catalog_ready = True
-    try:
-        await ensure_free_case_catalog()
-    except HTTPException as exc:
-        free_catalog_ready = False
-        print(f'[JAKONI] Free case catalogue is not ready yet: {exc.detail}')
-        # Keep free-case values inside the requested 2–10 ruble range even when the
-        # external catalogue is temporarily unavailable.
-        for free_case in (PROMO_FREE_CASE, DAILY_FREE_CASE):
-            safe_items = []
-            for item in free_case.get('items', []):
-                name, category = item[0], item[1]
-                low = max(200, min(1000, int(item[2])))
-                high = max(200, min(1000, int(item[3])))
-                safe_items.append((name, category, low, max(low, high)))
-            free_case['items'] = safe_items
+    # Never silently show an empty free case: return a clear retryable error until
+    # ten real, priced CS2 skins with verified artwork have been resolved.
+    await ensure_free_case_catalog()
     # The storefront uses real CS case artwork from Steam's public market pages.
     # Cache the resolved CDN URLs so opening the home page does not hit Steam on every refresh.
     async def resolve_case_image(case):
@@ -3717,10 +3705,7 @@ async def case_detail(
             'Кейс не найден'
         )
     if case.get('price', 0) == 0 and case.get('id') in ('promo_free', 'daily_free'):
-        try:
-            await ensure_free_case_catalog()
-        except HTTPException:
-            pass
+        await ensure_free_case_catalog()
 
     # Case contents are already frozen in the local LIS-SKINS snapshot. Do not
     # call Steam/Market.CSGO here: the case page must render even when an
@@ -3743,7 +3728,7 @@ async def case_detail(
             # All case items use the same exact-name resolver as upgrades/inventory.
             'image_url': '/api/skin-image?name=' + quote(exact_hash, safe=''),
             'price_cents': fallback_value(item),
-            'price_text': 'LIS-SKINS fixed RUB v6',
+            'price_text': 'LIS-SKINS fixed RUB v13',
             'price_source': 'lis_skins_fixed_rub'
         })
 
@@ -4264,17 +4249,17 @@ async def populate_upgrade_catalog():
                 WHERE price_cents BETWEEN 2500 AND 2000000
                   AND market_hash_name NOT LIKE 'DOTA2::%'
                   AND TRIM(COALESCE(display_name,''))<>''
-                  AND price_text = 'LIS-SKINS fixed RUB v12'
+                  AND price_text = 'LIS-SKINS fixed RUB v13'
             """)
             existing = int((await cur.fetchone())[0] or 0)
             low_cur = await con.execute("""
                 SELECT COUNT(*) FROM upgrade_catalog
-                WHERE price_cents BETWEEN 1000 AND 2499
-                  AND price_text = 'LIS-SKINS fixed RUB v12'
+                WHERE price_cents BETWEEN 200 AND 2499
+                  AND price_text = 'LIS-SKINS fixed RUB v13'
             """)
             low_count = int((await low_cur.fetchone())[0] or 0)
         # Old snapshots used USD values directly as JAKONI Moon. Rebuild that
-        # snapshot once into RUB-based fixed prices; the v11 marker prevents
+        # snapshot once into RUB-based fixed prices; the v13 marker prevents
         # repeated rebuilds after the new 25–20,000 Moon snapshot is imported.
         if existing == 1000 and low_count >= 20:
             return
@@ -4385,7 +4370,7 @@ async def populate_upgrade_catalog():
                     break
             row_currency = row.get('currency') or row.get('price_currency') or row.get('currency_code') or 'USD'
             price = price_to_moon_cents(price_raw, row_currency)
-            if price is None or not 1000 <= price <= 2000000:
+            if price is None or not 200 <= price <= 2000000:
                 continue
 
             image = str(row.get('image') or row.get('image_url') or row.get('icon_url') or row.get('icon') or row.get('thumbnail') or '').strip()
@@ -4412,20 +4397,23 @@ async def populate_upgrade_catalog():
             key=lambda x: (x[3], normalize_item_name(x[1]))
         )
         case_only = sorted(
-            (x for x in candidates.values() if 1000 <= x[3] < 2500),
+            (x for x in candidates.values() if 200 <= x[3] < 2500),
             key=lambda x: (x[3], normalize_item_name(x[1]))
         )
+        free_case_candidates = [x for x in candidates.values() if 200 <= x[3] <= 1000]
+        if len(free_case_candidates) < 10:
+            raise RuntimeError(f'В LIS-SKINS найдено только {len(free_case_candidates)} скинов 2–10 ₽; для бесплатных кейсов нужно минимум 10')
         if len(ordered) < 1000:
             raise RuntimeError(f'В экспорте найдено только {len(ordered)} подходящих апгрейд-скинов; нужно 1000')
         if len(case_only) < 20:
-            raise RuntimeError(f'В экспорте найдено только {len(case_only)} реальных скинов 10–24.99 🌑 для кейсов; нужно минимум 20')
+            raise RuntimeError(f'В экспорте найдено только {len(case_only)} реальных скинов 2–24.99 ₽ для кейсов; нужно минимум 20')
         last = len(ordered) - 1
         indexes = [round(i * last / 999) for i in range(1000)]
         selected = [ordered[i] for i in indexes]
         now = time.time()
-        entries = [(name, display, image, price, 'LIS-SKINS fixed RUB v12', now) for name, display, image, price in selected]
+        entries = [(name, display, image, price, 'LIS-SKINS fixed RUB v13', now) for name, display, image, price in selected]
         entries.extend(
-            (name, display, image, price, 'LIS-SKINS fixed RUB v12', now)
+            (name, display, image, price, 'LIS-SKINS fixed RUB v13', now)
             for name, display, image, price in case_only
         )
 
@@ -7185,6 +7173,21 @@ def _deposit_race_prizes_payload(rows):
              'skin_name':str(r[3] or ''),'skin_image_url':str(r[4] or '')} for r in rows]
 
 
+async def _deposit_race_finalizer_loop():
+    """Finalize expired deposit races even if nobody opens the Mini App."""
+    while True:
+        try:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+                await ensure_deposit_race_schema(con)
+                await finalize_expired_deposit_race(con, time.time())
+                await con.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_DEPOSIT_RACE_FINALIZER_ERROR] {type(exc).__name__}: {exc}')
+        await asyncio.sleep(10)
+
+
 async def finalize_expired_deposit_race(con, now=None):
     now=float(now or time.time())
     await ensure_deposit_race_schema(con)
@@ -7211,10 +7214,50 @@ async def finalize_expired_deposit_race(con, now=None):
         winners.append({'place':place,'user_id':int(row[0]),'name':str(row[3] or row[4] or 'Участник'),'username':str(row[4] or ''),
             'deposits':int(row[1] or 0),'deposit_sum_cents':int(row[2] or 0),'reward_cents':int(prize[1] or 0),'prize_type':str(prize[2] or 'coins'),
             'skin_name':str(prize[3] or ''),'skin_image_url':str(prize[4] or '')})
-    await con.execute('INSERT INTO deposit_race_completions(started_at,ended_at,winners_json,status,created_at) VALUES(?,?,?,\'pending\',?)',
+    cur = await con.execute('INSERT INTO deposit_race_completions(started_at,ended_at,winners_json,status,created_at) VALUES(?,?,?,\'processed\',?)',
         (started,now,json.dumps(winners,ensure_ascii=False),now))
+    completion_id = int(cur.lastrowid)
+    # Automatically issue the configured prize to every winner. This runs in
+    # the same SQLite transaction as the unique completion row, so a repeated
+    # status request/restart cannot pay twice.
+    for winner in winners:
+        place = int(winner['place'])
+        uid = int(winner['user_id'])
+        prize_text = 'Приз не настроен'
+        if winner.get('prize_type') == 'skin' and winner.get('skin_name'):
+            cur = await con.execute(
+                'SELECT image_url,price_cents FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1',
+                (winner['skin_name'], winner['skin_name'])
+            )
+            item = await cur.fetchone()
+            image = str((item[0] if item else '') or winner.get('skin_image_url') or '')
+            value = int((item[1] if item else 0) or winner.get('reward_cents') or 0)
+            await con.execute(
+                "INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?, 'available',?)",
+                (uid, winner['skin_name'], image, value, f'deposit_race:{completion_id}:{place}')
+            )
+            prize_text = f"скин «{winner['skin_name']}»"
+        else:
+            amount = int(winner.get('reward_cents') or 0)
+            if amount > 0:
+                cur = await con.execute(
+                    'UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',
+                    (amount, amount, uid)
+                )
+                if cur.rowcount == 1:
+                    await con.execute(
+                        'INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',
+                        (uid, amount, f'Автоприз гонки деперов #{completion_id}, место {place}')
+                    )
+                    prize_text = f'{amount/100:.2f} 🌑'
+                else:
+                    prize_text = 'Не удалось начислить монеты: пользователь не найден'
+        await con.execute(
+            "INSERT INTO deposit_race_completion_decisions(completion_id,place,user_id,action,reason,decided_at,telegram_sent) VALUES(?,?,?,'award',?,?,0)",
+            (completion_id, place, uid, 'Автоматическая выдача после завершения гонки: ' + prize_text, now)
+        )
     await con.execute('UPDATE deposit_race_settings SET active=0 WHERE id=1')
-    print(f'[JAKONI_DEPOSIT_RACE_FINISHED] started_at={started} winners={len(winners)}')
+    print(f'[JAKONI_DEPOSIT_RACE_FINISHED] started_at={started} winners={len(winners)} prizes=auto')
     return winners
 
 
@@ -7225,6 +7268,7 @@ async def get_deposit_race(user=Depends(authorized_user)):
         con.row_factory=aiosqlite.Row
         await ensure_deposit_race_schema(con)
         await finalize_expired_deposit_race(con,now)
+        await con.commit()
         cur=await con.execute('SELECT started_at,ends_at,active FROM deposit_race_settings WHERE id=1')
         cfg=await cur.fetchone(); started=float(cfg['started_at'] or 0); ends=float(cfg['ends_at'] or 0); active=bool(cfg['active']) and now<ends
         if bool(cfg['active']) and not active:
@@ -7321,6 +7365,8 @@ async def admin_start_deposit_race(payload:dict=None,user=Depends(authorized_use
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
         await ensure_deposit_race_schema(con)
+        await finalize_expired_deposit_race(con, now)
+        await con.commit()
         await con.execute('UPDATE deposit_race_settings SET started_at=?,ends_at=?,active=1 WHERE id=1',(now,now+duration)); await con.commit()
     return {'ok':True,'started_at':now,'ends_at':now+duration,'duration_seconds':duration}
 
@@ -11041,36 +11087,47 @@ async def _welcome_user_is_new(con, uid, launch_at):
     return bool(row and _welcome_created_at_epoch(row[0]) >= float(launch_at))
 
 
-async def _welcome_skin_pool(con):
-    cur = await con.execute("""
-        SELECT market_hash_name, display_name, image_url, price_cents
-        FROM upgrade_catalog
-        WHERE price_cents BETWEEN 200 AND 1000
-          AND market_hash_name LIKE '% | %'
-          AND market_hash_name NOT LIKE 'DOTA2::%'
-          AND market_hash_name NOT LIKE 'Sticker |%'
-          AND market_hash_name NOT LIKE 'Graffiti |%'
-          AND market_hash_name NOT LIKE 'Patch |%'
-          AND market_hash_name NOT LIKE 'Souvenir%'
-        ORDER BY RANDOM()
-        LIMIT 24
-    """)
-    rows = await cur.fetchall()
+async def _welcome_skin_pool(con=None):
+    """Return the same real, image-verified 2–10 RUB pool used by free cases.
+
+    Do not read raw upgrade_catalog.image_url here: LIS-SKINS often omits artwork
+    in its price export. ensure_free_case_catalog resolves each image against the
+    local CS2 image catalogue and caches it before the welcome screen is rendered.
+    """
+    await ensure_free_case_catalog()
     pool = []
     seen = set()
-    for name, display, image, price in rows:
-        name = str(name or '').strip()
-        image = str(image or '').strip()
-        if not name or name in seen or not image:
-            continue
-        seen.add(name)
-        pool.append({
-            'name': str(display or name),
-            'market_hash_name': name,
-            'image_url': image,
-            'value_cents': int(price or 0)
-        })
-    return pool
+    for case in (PROMO_FREE_CASE, DAILY_FREE_CASE):
+        for row in (case.get('items') or []):
+            name = str(row[0] or '').strip()
+            price = int(row[2] or 0)
+            meta = _FREE_CASE_META.get(name) or {}
+            image = str(meta.get('image_url') or '').strip()
+            if not name or name in seen or not image or not 200 <= price <= 1000:
+                continue
+            seen.add(name)
+            pool.append({
+                'name': str(meta.get('display_name') or name),
+                'market_hash_name': name,
+                'image_url': image,
+                'value_cents': price
+            })
+    if len(pool) < 10:
+        raise HTTPException(503, 'Каталог приветственного кейса 2–10 ₽ ещё загружается. Попробуй через минуту.')
+    random.shuffle(pool)
+    return pool[:24]
+
+
+async def _ensure_welcome_catalog_ready():
+    """Wait for the startup LIS snapshot before rendering/opening a welcome case."""
+    global _upgrade_population_task
+    task = _upgrade_population_task
+    if task is not None and not task.done():
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=150)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, 'Каталог скинов ещё загружается. Попробуй через минуту.')
+    await ensure_free_case_catalog()
 
 
 async def _welcome_subscription_state(uid):
@@ -11086,6 +11143,7 @@ async def _welcome_subscription_state(uid):
 @app.get('/api/welcome-case/status')
 async def welcome_case_status(user=Depends(authorized_user)):
     uid = int(user['id'])
+    await _ensure_welcome_catalog_ready()
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         launch_at = await ensure_welcome_case_schema(con)
         await con.commit()
@@ -11097,7 +11155,7 @@ async def welcome_case_status(user=Depends(authorized_user)):
             (uid,)
         )
         state = await cur.fetchone()
-        pool = await _welcome_skin_pool(con)
+        pool = await _welcome_skin_pool()
     if state and state[0] == 'claimed':
         return {'eligible': False, 'status': 'claimed'}
     return {
@@ -11116,6 +11174,8 @@ async def welcome_case_status(user=Depends(authorized_user)):
 @app.post('/api/welcome-case/open')
 async def welcome_case_open(user=Depends(authorized_user)):
     uid = int(user['id'])
+    await _ensure_welcome_catalog_ready()
+    pool = await _welcome_skin_pool()
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         launch_at = await ensure_welcome_case_schema(con)
         await con.commit()
@@ -11133,7 +11193,6 @@ async def welcome_case_open(user=Depends(authorized_user)):
             return {'ok': True, 'status': old[0], 'item': {
                 'name': old[1], 'image_url': old[2], 'value_cents': int(old[3] or 0)
             }}
-        pool = await _welcome_skin_pool(con)
         if not pool:
             await con.rollback()
             raise HTTPException(503, 'Каталог приветственного кейса временно недоступен')
