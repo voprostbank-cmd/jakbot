@@ -10358,7 +10358,7 @@ body.welcome-pending #jakoniSplash{display:none!important}
    if(btn){btn.disabled=false;btn.textContent='ЗАБРАТЬ СКИН И ПЕРЕЙТИ В JAKONI UP';}
   }finally{welcomeBusy=false;}
  }
- window.jakoniWelcomeRetry=()=>{drawReady();};
+ window.jakoniWelcomeRetry=()=>{initWelcomeCase();};
  async function initWelcomeCase(){
   if(!INIT_DATA||typeof api!=='function'){document.body.classList.remove('welcome-pending');return;}
   content().innerHTML='<div class="wc-kicker">JAKONI UP · ПРИВЕТСТВИЕ</div><h2 id="welcomeCaseTitle">Готовим твой первый кейс…</h2><div class="wc-art"><img class="wc-chest" src="/static/assets/cases/case-farm.png" alt=""></div><div class="wc-sub" style="text-align:center">Загружаем каталог скинов и проверяем доступ к подарку.</div>';
@@ -10368,7 +10368,15 @@ body.welcome-pending #jakoniSplash{display:none!important}
    if(!d.eligible){hide();document.body.classList.remove('welcome-pending');return;}
    welcomeData=d;
    if(d.status==='opened'&&d.item)drawResult(d.item,false);else drawReady();
-  }catch(e){hide();document.body.classList.remove('welcome-pending');console.warn('[JAKONI] welcome case unavailable',e);}
+  }catch(e){
+   // Keep the first-login gate visible while the catalogue/API recovers.
+   // Hiding it here exposed the main app after a brief flash on cold starts.
+   console.warn('[JAKONI] welcome case unavailable',e);
+   content().innerHTML=`<div class="wc-kicker">JAKONI UP · ПРИВЕТСТВИЕ</div><h2 id="welcomeCaseTitle">Готовим твой первый кейс</h2><div class="wc-art">${chest}</div><div class="wc-sub" style="text-align:center">${esc(e.message||'Каталог скинов загружается. Мы автоматически повторим попытку.')}</div><button class="wc-button" id="wcRetryStatus">ПОВТОРИТЬ ЗАГРУЗКУ</button><div class="wc-note">Не закрывай приложение — подарок появится после загрузки каталога.</div>`;
+   const retry=content().querySelector('#wcRetryStatus');
+   if(retry)retry.onclick=initWelcomeCase;
+   show();
+  }
  }
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(initWelcomeCase,250),{once:true});else setTimeout(initWelcomeCase,250);
 })();
