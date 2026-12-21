@@ -1997,7 +1997,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
   <div id="adminTasksPanel" class="panel" style="display:none;padding:14px;margin-top:18px">
     <h3 style="margin:0 0 12px">🛠 АДМИН-ПАНЕЛЬ · ЗАДАНИЯ</h3>
     <input class="trade-input" id="adminTaskTitle" placeholder="Название задания">
-    <input class="trade-input" id="adminTaskDescription" placeholder="Описание / условие">
+    <textarea class="trade-input" id="adminTaskDescription" placeholder="Подробные условия выполнения задания" maxlength="500" rows="3" style="min-height:88px;resize:vertical;line-height:1.45"></textarea>
     <select class="trade-input" id="adminTaskType" onchange="toggleTaskChannel()">
       <option value="manual">Обычное задание</option>
       <option value="telegram_subscription">Проверка подписки на Telegram-канал</option>
@@ -2005,6 +2005,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
       <option value="telegram_boost">Буст канала (автопроверка)</option>
       <option value="giveaway">Внутренний розыгрыш JAKONI</option>
       <option value="concu_giveaway">Розыгрыш ConcuBot (код + проверка администратором)</option>
+      <option value="proof">Универсальное задание · скриншоты + ручная проверка</option>
     </select>
     <input class="trade-input" id="adminTaskChannel" placeholder="ID для проверки: @username или -100..." style="display:none">
     <input class="trade-input" id="adminTaskSponsorUrl" placeholder="Ссылка спонсора для кнопки «Подписаться»: https://t.me/..." style="display:none">
@@ -4698,7 +4699,7 @@ function setTaskStatus(status,button){
     renderJakoniTasks();
 }
 function taskTypeLabel(t){
-    const labels={telegram_subscription:'ПОДПИСКА НА КАНАЛ',telegram_vote:'ГОЛОСОВАНИЕ',telegram_boost:'БУСТ TELEGRAM',giveaway:'РОЗЫГРЫШ JAKONI',concu_giveaway:'РОЗЫГРЫШ CONCUBOT',manual:t.task_link?'ПЕРЕХОД ПО ССЫЛКЕ':'ЗАДАНИЕ'};
+    const labels={telegram_subscription:'ПОДПИСКА НА КАНАЛ',telegram_vote:'ГОЛОСОВАНИЕ',telegram_boost:'БУСТ TELEGRAM',giveaway:'РОЗЫГРЫШ JAKONI',concu_giveaway:'РОЗЫГРЫШ CONCUBOT',proof:'ЗАДАНИЕ С ПОДТВЕРЖДЕНИЕМ',manual:t.task_link?'ПЕРЕХОД ПО ССЫЛКЕ':'ЗАДАНИЕ'};
     return labels[t.task_type]||'ЗАДАНИЕ';
 }
 function taskFallbackIcon(t){
@@ -4715,21 +4716,49 @@ function renderJakoniTasks(){
     if(!rows.length){el.innerHTML=`<div class="tasks-empty-state"><span>✦</span><b>Заданий пока нет</b><small>Загляни позже — новые задания появятся совсем скоро.</small></div>`;return;}
     el.innerHTML=rows.map(t=>{
         const verified=['telegram_subscription','telegram_boost'].includes(t.task_type);
-        const reviewRequired=['manual','telegram_vote','concu_giveaway'].includes(t.task_type);
+        const reviewRequired=['manual','telegram_vote','concu_giveaway','proof'].includes(t.task_type);
+        const proofTask=t.task_type==='proof';
         const isGiveaway=t.task_type==='giveaway';
         const isConcuGiveaway=t.task_type==='concu_giveaway';
         const channel=String(t.channel_username||'').replace(/^@/,'');
         const link=t.task_link||(channel?`https://t.me/${encodeURIComponent(channel)}`:'');
         const status=t.completed?'ГОТОВО':(t.pending?'НА ПРОВЕРКЕ':'');
-        const action=t.completed?'<span class="task-complete-badge">✓ ГОТОВО</span>':(t.pending?'<span class="task-pending-badge">НА ПРОВЕРКЕ</span>':`<button class="task-action-btn" onclick="claimTask(${Number(t.id)},this)">${isGiveaway?'УЧАСТВОВАТЬ':(isConcuGiveaway?'ПОДТВЕРДИТЬ УЧАСТИЕ':(reviewRequired?'ОТПРАВИТЬ НА ПРОВЕРКУ':(verified?'ПРОВЕРИТЬ':'ЗАБРАТЬ')))} <span>›</span></button>`);
+        const action=t.completed?'<span class="task-complete-badge">✓ ГОТОВО</span>':(t.pending?'<span class="task-pending-badge">НА ПРОВЕРКЕ</span>':`<button class="task-action-btn" onclick="${proofTask?`openProofTask(${Number(t.id)})`:`claimTask(${Number(t.id)},this)`}">${isGiveaway?'УЧАСТВОВАТЬ':(isConcuGiveaway?'ПОДТВЕРДИТЬ УЧАСТИЕ':(reviewRequired?'ОТПРАВИТЬ НА ПРОВЕРКУ':(verified?'ПРОВЕРИТЬ':'ЗАБРАТЬ')))} <span>›</span></button>`);
         const avatar=`<div class="task-avatar-wrap">${taskFallbackIcon(t)}${t.channel_photo_url?`<img src="${escapeHtml(t.channel_photo_url)}" class="task-channel-avatar task-channel-photo" alt="" loading="lazy" decoding="async" onerror="this.remove()">`:''}</div>`;
         return `<article class="task-card task-card-premium ${t.completed?'is-completed':''} ${t.pending?'is-pending':''}">
-          <div class="task-card-main">${avatar}<div class="task-card-copy"><span class="task-type-chip">${taskTypeLabel(t)}</span><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description||'Выполни условие и получи награду.')}</p>${link?`<button type="button" class="task-open-link" data-task-url="${escapeHtml(link)}" data-task-id="${Number(t.id)}" onclick="openTaskTelegramLink(event,this)">${t.task_type==='telegram_subscription'?'ПОДПИСАТЬСЯ НА КАНАЛ':'ОТКРЫТЬ ССЫЛКУ'} <span>↗</span></button>`:''}</div>
+          <div class="task-card-main">${avatar}<div class="task-card-copy"><span class="task-type-chip">${taskTypeLabel(t)}</span><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description||'Выполни условие и получи награду.')}</p>${link&&!proofTask?`<button type="button" class="task-open-link" data-task-url="${escapeHtml(link)}" data-task-id="${Number(t.id)}" onclick="openTaskTelegramLink(event,this)">${t.task_type==='telegram_subscription'?'ПОДПИСАТЬСЯ НА КАНАЛ':'ОТКРЫТЬ ССЫЛКУ'} <span>↗</span></button>`:''}</div>
           <div class="task-reward-box"><strong>${isGiveaway?'УЧАСТИЕ':'+'+money(t.reward_cents)}</strong><span>${isGiveaway?'В РОЗЫГРЫШЕ':'КРИСТАЛЛОВ'}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 7 7-7 13L5 9z"/><path d="m5 9 7 2 7-2M12 2v9"/></svg></div></div>
           <div class="task-card-footer"><span class="task-card-kind">${status|| (isGiveaway?'РЕГИСТРАЦИЯ В РОЗЫГРЫШЕ':reviewRequired?'ПРОВЕРКА АДМИНИСТРАТОРОМ':verified?'АВТОПРОВЕРКА TELEGRAM':'НАГРАДА ЗА ВЫПОЛНЕНИЕ')}</span>${action}</div>
         </article>`;
     }).join('');
 }
+
+let proofTaskFiles=[];
+function openProofTask(id){
+ const t=jakoniTaskItems.find(x=>Number(x.id)===Number(id)); if(!t)return;
+ proofTaskFiles=[];
+ const old=document.getElementById('jakoniProofModal'); if(old)old.remove();
+ const link=String(t.task_link||'').trim();
+ const modal=document.createElement('div'); modal.id='jakoniProofModal'; modal.className='proof-modal-backdrop';
+ modal.innerHTML=`<section class="proof-modal"><header><div><small>JAKONI UP · ЗАДАНИЕ</small><h3>${escapeHtml(t.title)}</h3></div><button class="proof-close" onclick="closeProofTask()">×</button></header><div class="proof-condition"><b>📋 УСЛОВИЯ ВЫПОЛНЕНИЯ</b><p>${escapeHtml(t.description||'Выполни задание и приложи подтверждение.')}</p>${link?`<button class="proof-link" onclick="openProofTaskLink('${encodeURIComponent(link)}')">↗ ПЕРЕЙТИ ПО ССЫЛКЕ</button>`:''}</div><div class="proof-upload-title">ПОДТВЕРЖДЕНИЕ ВЫПОЛНЕНИЯ <span>ДО 3 ФОТО</span></div><label class="proof-upload"><input id="proofTaskInput" type="file" accept="image/png,image/jpeg" multiple hidden onchange="handleProofTaskFiles(this)"><span>＋</span><b>ПРИКРЕПИТЬ СКРИНШОТ</b><small>PNG или JPG · до 3 МБ каждый</small></label><div id="proofTaskPreview" class="proof-preview"></div><button class="proof-submit" id="proofTaskSubmit" onclick="sendProofTask(${Number(t.id)})">ОТПРАВИТЬ НА ПРОВЕРКУ</button><small class="proof-footnote">После отправки заявка поступит администратору. Награда начисляется после одобрения.</small></section>`;
+ modal.addEventListener('click',e=>{if(e.target===modal)closeProofTask()}); document.body.appendChild(modal);
+}
+function closeProofTask(){document.getElementById('jakoniProofModal')?.remove();proofTaskFiles=[];}
+function openProofTaskLink(encoded){const raw=decodeURIComponent(encoded);try{const u=new URL(raw);if(!['http:','https:'].includes(u.protocol))throw 0;if(['t.me','www.t.me','telegram.me'].includes(u.hostname)){if(tg?.openTelegramLink)tg.openTelegramLink(u.href);else location.href=u.href;}else if(tg?.openLink)tg.openLink(u.href);else window.open(u.href,'_blank','noopener');}catch(e){notify('Ссылка задания некорректна');}}
+function handleProofTaskFiles(input){
+ const files=Array.from(input.files||[]); if(proofTaskFiles.length+files.length>3){notify('Можно прикрепить не более 3 скриншотов');input.value='';return;}
+ for(const f of files){if(!['image/png','image/jpeg'].includes(f.type)||f.size>3*1024*1024){notify('Каждый скриншот должен быть PNG/JPG до 3 МБ');continue;}proofTaskFiles.push(f);}
+ const box=document.getElementById('proofTaskPreview');if(box)box.innerHTML=proofTaskFiles.map((f,i)=>`<div class="proof-thumb"><img src="${URL.createObjectURL(f)}"><button onclick="removeProofTaskFile(${i})">×</button></div>`).join(''); input.value='';
+}
+function removeProofTaskFile(i){proofTaskFiles.splice(i,1);const box=document.getElementById('proofTaskPreview');if(box)box.innerHTML=proofTaskFiles.map((f,n)=>`<div class="proof-thumb"><img src="${URL.createObjectURL(f)}"><button onclick="removeProofTaskFile(${n})">×</button></div>`).join('');}
+async function sendProofTask(id){
+ if(!proofTaskFiles.length){notify('Прикрепи хотя бы один скриншот');return;}
+ const btn=document.getElementById('proofTaskSubmit');if(btn){btn.disabled=true;btn.textContent='ОТПРАВЛЯЕМ…';}
+ try{const screenshots=await Promise.all(proofTaskFiles.map(f=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})));
+ const d=await api(`/api/tasks/${id}/submit-proof`,'POST',{screenshots});notify(d.message||'Заявка отправлена');closeProofTask();await loadTasks();}
+ catch(e){notify(e.message||'Не удалось отправить скриншоты');if(btn){btn.disabled=false;btn.textContent='ОТПРАВИТЬ НА ПРОВЕРКУ';}}
+}
+
 async function loadTasks() {
     const el=document.getElementById('homeTasksList');
     if(el&&!jakoniTaskItems.length)el.innerHTML='<div class="tasks-loading-state">Загружаем задания…</div>';
@@ -4753,21 +4782,16 @@ async function loadTasks() {
       try{await withTimeout(fn(),label);}
       catch(e){node.innerHTML=`<div class="muted">${escapeHtml(e.message||label)} <button type="button" class="task-action-btn" onclick="${fn.name}()">ПОВТОРИТЬ</button></div>`;}
     }));
-    // Admin-only panels are isolated from the public task list. Resolve optional
-    // loaders by name so a missing/removed panel cannot throw a ReferenceError
-    // and prevent the remaining admin panels from loading.
-    for(const fnName of ['loadAdminTasks','loadAdminSubscriptionCases','loadAdminTaskSubmissions','loadAdminPromos']){
-      const fn=window[fnName];
-      if(typeof fn!=='function') continue;
-      try{await withTimeout(Promise.resolve().then(()=>fn()),'Загрузка панели администратора',10000);}
-      catch(e){console.warn('[JAKONI tasks] '+fnName,e);}
+    // Admin-only panels are isolated from the public task list.
+    for(const fn of [loadAdminTasks,loadAdminSubscriptionCases,loadAdminTaskSubmissions,loadAdminPromos]){
+      try{await withTimeout(Promise.resolve().then(fn),'Загрузка панели администратора',10000);}catch(e){console.warn('[JAKONI tasks]',e);}
     }
 }
 
 let adminTaskSubmissionsPage=0;
 async function loadAdminTaskSubmissions(page=0){
  adminTaskSubmissionsPage=Math.max(0,Number(page)||0);const el=document.getElementById('adminTaskSubmissions');if(!el||!profile?.is_admin)return;
- try{const d=await api('/api/admin/task-submissions?limit=10&offset='+(adminTaskSubmissionsPage*10));el.innerHTML=(d.items||[]).map(x=>`<div class=\"admin-task-row\"><div><b>${escapeHtml(x.name)}</b><small>${escapeHtml(x.title)} · Telegram ID ${x.user_id}</small></div><div class=\"admin-task-actions\"><button onclick=\"reviewTaskSubmission(${x.id},'approve')\">ОДОБРИТЬ</button><button onclick=\"reviewTaskSubmission(${x.id},'reject')\">ОТКЛОНИТЬ</button></div></div>`).join('')||'<div class=\"muted\">Нет заявок на проверку</div>';el.innerHTML+=`<div class=\"admin-pagination\"><button ${adminTaskSubmissionsPage===0?'disabled':''} onclick=\"loadAdminTaskSubmissions(${adminTaskSubmissionsPage-1})\">← Назад</button><span>Страница ${adminTaskSubmissionsPage+1} · ${Number(d.total||0)} заявок</span><button ${!d.has_more?'disabled':''} onclick=\"loadAdminTaskSubmissions(${adminTaskSubmissionsPage+1})\">Далее →</button></div>`;}catch(e){el.textContent=e.message;}
+ try{const d=await api('/api/admin/task-submissions?limit=10&offset='+(adminTaskSubmissionsPage*10));el.innerHTML=(d.items||[]).map(x=>`<div class=\"admin-task-row proof-admin-row\"><div><b>${escapeHtml(x.name)}</b><small>${escapeHtml(x.title)} · Telegram ID ${x.user_id}</small>${(x.screenshots||[]).length?`<div class=\"proof-admin-images\">${x.screenshots.map((src,i)=>`<a href=\"${escapeHtml(src)}\" target=\"_blank\"><img src=\"${escapeHtml(src)}\" alt=\"Скриншот ${i+1}\"></a>`).join('')}</div>`:''}</div><div class=\"admin-task-actions\"><button onclick=\"reviewTaskSubmission(${x.id},'approve')\">ОДОБРИТЬ</button><button onclick=\"reviewTaskSubmission(${x.id},'reject')\">ОТКЛОНИТЬ</button></div></div>`).join('')||'<div class=\"muted\">Нет заявок на проверку</div>';el.innerHTML+=`<div class=\"admin-pagination\"><button ${adminTaskSubmissionsPage===0?'disabled':''} onclick=\"loadAdminTaskSubmissions(${adminTaskSubmissionsPage-1})\">← Назад</button><span>Страница ${adminTaskSubmissionsPage+1} · ${Number(d.total||0)} заявок</span><button ${!d.has_more?'disabled':''} onclick=\"loadAdminTaskSubmissions(${adminTaskSubmissionsPage+1})\">Далее →</button></div>`;}catch(e){el.textContent=e.message;}
 }
 async function reviewTaskSubmission(id,action){if(!confirm(action==='approve'?'Подтвердить голос и начислить награду?':'Отклонить заявку?'))return;try{await api('/api/admin/task-submissions/'+id,'POST',{action});notify('Заявка обработана');await loadAdminTaskSubmissions();}catch(e){notify(e.message);}}
 
@@ -4777,7 +4801,7 @@ async function loadAdminTasks() {
     try {
         const data = await api('/api/admin/tasks');
         el.innerHTML = data.tasks.length ? data.tasks.map(t => `<div class="admin-task-row">
-            <div><b>${escapeHtml(t.title)}</b><small>${t.active ? 'Активно' : 'Выключено'} · ${t.task_type==='giveaway' ? 'Участников: '+Number(t.participants||0) : '+'+money(t.reward_cents)+' 🌑'}</small></div>
+            <div><b>${escapeHtml(t.title)}</b><small>${t.active ? 'Активно' : 'Выключено'} · ${t.task_type==='giveaway' ? 'Участников: '+Number(t.participants||0) : '+'+money(t.reward_cents)+' 🌑'+(t.task_type==='proof'?' · СКРИНШОТЫ / РУЧНАЯ ПРОВЕРКА':'')}</small></div>
             <div class="admin-task-actions">${t.task_type==='giveaway' ? `<button onclick="showGiveawayParticipants(${t.id})">УЧАСТНИКИ</button><button onclick="adminAddTaskGiveawayParticipant(${t.id})">+ УЧАСТНИК</button><button onclick="adminChooseTaskGiveawayWinner(${t.id})">ВЫБРАТЬ ПОБЕДИТЕЛЯ</button>` : ''}<button onclick="toggleAdminTask(${t.id},${t.active})">${t.active ? 'ВЫКЛ' : 'ВКЛ'}</button><button onclick="deleteAdminTask(${t.id})">УДАЛИТЬ</button></div>
         </div>`).join('') : '<div class="muted" style="font-size:10px">Заданий пока нет.</div>';
     } catch(e) { el.innerHTML = `<div class="muted">${escapeHtml(e.message)}</div>`; }
@@ -10080,15 +10104,11 @@ document.addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('.li
 #page-cases .jakoni-case-card.case-border-none{border:1px solid transparent!important;box-shadow:none!important}
 #page-cases .jakoni-hit-badge{position:absolute!important;z-index:5!important;top:9px!important;left:9px!important;padding:6px 12px!important;border:1px solid #ffd08a!important;border-radius:8px!important;background:linear-gradient(115deg,#ffef73 0%,#ff9b19 34%,#ff4a00 72%,#c91b00 100%)!important;color:#fff!important;font-size:11px!important;font-weight:1000!important;letter-spacing:1px!important;text-shadow:0 1px 2px #8c2100,0 0 8px #ff7b00!important;box-shadow:0 0 5px #ff9a00,0 0 13px #ff6500,0 0 25px #ff4a0088,inset 0 1px 2px #fff9!important;animation:jakoniHitGlow 1.25s ease-in-out infinite alternate!important}
 @keyframes jakoniHitGlow{from{filter:brightness(1);box-shadow:0 0 5px #ff9a00,0 0 13px #ff6500,0 0 25px #ff4a0088,inset 0 1px 2px #fff9}to{filter:brightness(1.25);box-shadow:0 0 9px #ffd000,0 0 20px #ff6500,0 0 34px #ff4a00,inset 0 1px 3px #fff}}
-</style>
 
-
-<style id="jakoni-race-name-overflow-fix">
-/* Keep long Telegram names inside each podium card on every screen width. */
-#page-race .race-podium-showcase .race-podium-card{min-width:0!important;overflow:hidden!important;}
-#page-race .race-podium-showcase .race-podium-name{display:block!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;flex:0 1 auto!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:normal!important;word-break:normal!important;}
-#page-race .race-podium-showcase .race-podium-card>strong,#page-race .race-podium-showcase .race-podium-card>small{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
-#page-race .home-race-row{min-width:0!important;grid-template-columns:28px 34px minmax(0,1fr) auto!important;}
-#page-race .home-race-row>b{min-width:0!important;display:block!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}
-@media(max-width:390px){#page-race .race-podium-showcase .race-podium-name{font-size:10px!important;}}
+/* Universal proof task modal — JAKONI neon glass */
+.proof-modal-backdrop{position:fixed;inset:0;z-index:10050;background:#05030bdc;backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:16px}
+.proof-modal{width:min(100%,440px);max-height:88vh;overflow:auto;padding:18px;border:1px solid #8745a8;border-radius:23px;background:radial-gradient(ellipse at 100% 0%,#8c32a733,transparent 48%),linear-gradient(155deg,#211735,#111020 78%);box-shadow:0 24px 80px #000b,inset 0 1px #ffffff18;color:#fff}
+.proof-modal header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:15px}.proof-modal header small{font-size:9px;letter-spacing:.14em;color:#d58cff;font-weight:900}.proof-modal h3{font-size:19px;line-height:1.25;margin:5px 0 0}.proof-close{width:34px;height:34px;border:1px solid #ffffff20;border-radius:50%;background:#ffffff12;color:white;font-size:23px;flex-shrink:0}
+.proof-condition{padding:14px;border:1px solid #70418d;border-radius:16px;background:#ffffff08}.proof-condition>b,.proof-upload-title{font-size:11px;letter-spacing:.08em;color:#e3b2ff;font-weight:900}.proof-condition p{font-size:13px;line-height:1.55;color:#e7ddec;white-space:pre-wrap;margin:9px 0 0}.proof-link{margin-top:12px;width:100%;padding:12px;border:1px solid #a34ce0;border-radius:12px;background:#6823a933;color:#fff;font-weight:900;font-size:11px}
+.proof-upload-title{display:flex;justify-content:space-between;margin:17px 1px 9px}.proof-upload-title span{color:#a99ab9;font-size:9px}.proof-upload{min-height:112px;border:1px dashed #a65bd0;border-radius:16px;background:linear-gradient(135deg,#6823a91c,#ffffff05);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:#fff}.proof-upload>span{width:32px;height:32px;display:grid;place-items:center;border-radius:10px;background:linear-gradient(135deg,#7c2dff,#d02cff);font-size:24px}.proof-upload b{font-size:11px}.proof-upload small{font-size:10px;color:#a99bb5}.proof-preview{display:flex;gap:9px;flex-wrap:wrap;margin-top:10px}.proof-thumb{position:relative;width:76px;height:76px}.proof-thumb img{width:100%;height:100%;object-fit:cover;border-radius:12px;border:1px solid #9956bb}.proof-thumb button{position:absolute;right:-5px;top:-5px;width:23px;height:23px;border:0;border-radius:50%;background:#ef3e75;color:white;font-size:16px}.proof-submit{width:100%;margin-top:16px;padding:15px;border:0;border-radius:14px;background:linear-gradient(105deg,#762bff,#c02bff);box-shadow:0 8px 25px #8e2bdb55;color:white;font-size:11px;font-weight:1000;letter-spacing:.04em}.proof-submit:disabled{opacity:.55}.proof-footnote{display:block;text-align:center;color:#998ba6;font-size:9px;line-height:1.45;margin:10px 4px 0}.proof-admin-images{display:flex;gap:6px;margin-top:8px}.proof-admin-images img{width:58px;height:58px;object-fit:cover;border:1px solid #8750a7;border-radius:9px}.proof-admin-row{align-items:flex-start}
 </style>
