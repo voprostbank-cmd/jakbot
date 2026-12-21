@@ -79,6 +79,12 @@ WEB_DIR.mkdir(parents=True, exist_ok=True)
 _VOLUME_MOUNT_PATH = os.getenv('RAILWAY_VOLUME_MOUNT_PATH', '').strip()
 SKIN_IMAGE_DIR = (Path(_VOLUME_MOUNT_PATH).expanduser() / 'jakoni_skin_images') if _VOLUME_MOUNT_PATH else (WEB_DIR / 'skins')
 SKIN_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+# User proof screenshots and task artwork use Railway Volume when configured.
+TASK_UPLOAD_DIR = (Path(_VOLUME_MOUNT_PATH).expanduser() / 'jakoni_task_uploads') if _VOLUME_MOUNT_PATH else WEB_DIR
+TASK_PROOF_DIR = TASK_UPLOAD_DIR / 'task-proofs'
+TASK_AVATAR_DIR = TASK_UPLOAD_DIR / 'task-avatars'
+TASK_PROOF_DIR.mkdir(parents=True, exist_ok=True)
+TASK_AVATAR_DIR.mkdir(parents=True, exist_ok=True)
 SKIN_CATALOG_INDEX_PATH = (Path(_VOLUME_MOUNT_PATH).expanduser() / 'jakoni_skin_catalog_index.json') if _VOLUME_MOUNT_PATH else (BASE_DIR / '.jakoni_skin_catalog_index.json')
 
 def _skin_image_file_from_url(url):
@@ -119,6 +125,8 @@ async def serve_static_asset(asset_path: str):
         raise HTTPException(404, 'Файл не найден')
 
     candidates = [WEB_DIR / relative, BASE_DIR / relative]
+    if relative.parts and relative.parts[0] in ('task-proofs','task-avatars'):
+        candidates.insert(0, TASK_UPLOAD_DIR / relative)
     if relative.parts and relative.parts[0] == 'skins' and len(relative.parts) == 2:
         candidates.insert(0, SKIN_IMAGE_DIR / relative.parts[1])
     # Backward compatibility for old case image URLs saved in SQLite.
@@ -131,7 +139,7 @@ async def serve_static_asset(asset_path: str):
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
-            allowed_roots = (BASE_DIR.resolve(), WEB_DIR.resolve(), SKIN_IMAGE_DIR.resolve())
+            allowed_roots = (BASE_DIR.resolve(), WEB_DIR.resolve(), SKIN_IMAGE_DIR.resolve(), TASK_UPLOAD_DIR.resolve())
             if not any(resolved.is_relative_to(allowed_root) for allowed_root in allowed_roots):
                 continue
             if resolved.is_file():
@@ -6827,7 +6835,7 @@ async def submit_task_proof(task_id:int,payload:dict,user=Depends(authorized_use
         raise HTTPException(400,'Прикрепи от 1 до 3 скриншотов')
     saved=[]
     import uuid
-    folder=WEB_DIR/'task-proofs'; folder.mkdir(parents=True,exist_ok=True)
+    folder=TASK_PROOF_DIR; folder.mkdir(parents=True,exist_ok=True)
     for item in images:
         if not isinstance(item,str) or ',' not in item:
             raise HTTPException(400,'Некорректный файл скриншота')
@@ -7490,20 +7498,21 @@ async def task_channel_photo(task_id:int):
 
 
 @app.get('/api/admin/task-submissions')
-async def admin_task_submissions(limit:int=10,offset:int=0,user=Depends(authorized_user)):
+async def admin_task_submissions(limit:int=10,offset:int=0,proof_only:int=0,user=Depends(authorized_user)):
     require_admin(user)
     limit=max(1,min(int(limit or 10),10)); offset=max(0,min(int(offset or 0),100000000))
+    proof_filter = " AND t.task_type='proof'" if int(proof_only or 0)==1 else " AND COALESCE(t.task_type,'manual')<>'proof'"
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
-        cur=await con.execute("SELECT COUNT(*) FROM task_submissions WHERE status='pending'")
+        cur=await con.execute("SELECT COUNT(*) FROM task_submissions s JOIN app_tasks t ON t.id=s.task_id WHERE s.status='pending'"+proof_filter)
         total=int((await cur.fetchone())[0] or 0)
         cur=await con.execute("""SELECT s.id,s.user_id,s.task_id,t.title,s.submitted_at,
-            COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Игрок'),COALESCE(s.screenshots_json,'[]')
+            COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Игрок'),COALESCE(s.screenshots_json,'[]'),t.reward_cents
             FROM task_submissions s JOIN app_tasks t ON t.id=s.task_id
             LEFT JOIN app_user_profiles p ON p.user_id=s.user_id
-            WHERE s.status='pending' ORDER BY s.submitted_at ASC LIMIT ? OFFSET ?""",(limit,offset))
+            WHERE s.status='pending'"""+proof_filter+" ORDER BY s.submitted_at ASC LIMIT ? OFFSET ?",(limit,offset))
         rows=await cur.fetchall()
-    return {'items':[{'id':r[0],'user_id':r[1],'task_id':r[2],'title':r[3],'submitted_at':r[4],'name':r[5], 'screenshots':(json.loads(r[6] or '[]') if r[6] else [])} for r in rows],'total':total,'limit':limit,'offset':offset,'has_more':offset+len(rows)<total}
+    return {'items':[{'id':r[0],'user_id':r[1],'task_id':r[2],'title':r[3],'submitted_at':r[4],'name':r[5], 'screenshots':(json.loads(r[6] or '[]') if r[6] else []),'reward_cents':int(r[7] or 0)} for r in rows],'total':total,'limit':limit,'offset':offset,'has_more':offset+len(rows)<total}
 
 
 @app.post('/api/admin/task-submissions/{submission_id}')
@@ -7685,7 +7694,7 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
         if len(raw) > 3 * 1024 * 1024:
             raise HTTPException(400, 'Картинка задания должна быть до 3 МБ')
         import uuid
-        task_image_dir = WEB_DIR / 'task-avatars'
+        task_image_dir = TASK_AVATAR_DIR
         task_image_dir.mkdir(parents=True, exist_ok=True)
         ext = 'png' if is_png else 'jpg'
         filename = f'task_{uuid.uuid4().hex[:12]}.{ext}'
@@ -7718,9 +7727,48 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
 @app.patch('/api/admin/tasks/{task_id}')
 async def admin_update_task(task_id:int,payload:dict,user=Depends(authorized_user)):
     require_admin(user)
-    active=1 if payload.get('active',True) else 0
+    fields=[]; values=[]
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        await con.execute('UPDATE app_tasks SET active=? WHERE id=?',(active,task_id)); await con.commit()
+        await ensure_task_schema(con)
+        cur=await con.execute('SELECT task_type,channel_photo_url FROM app_tasks WHERE id=?',(task_id,)); existing=await cur.fetchone()
+        if not existing: raise HTTPException(404,'Задание не найдено')
+        if 'active' in payload:
+            fields.append('active=?'); values.append(1 if payload.get('active') else 0)
+        if existing[0]=='proof':
+            if 'title' in payload:
+                title=str(payload.get('title') or '').strip()[:120]
+                if not title: raise HTTPException(400,'Название задания не может быть пустым')
+                fields.append('title=?'); values.append(title)
+            if 'description' in payload:
+                fields.append('description=?'); values.append(str(payload.get('description') or '').strip()[:500])
+            if 'task_link' in payload:
+                link=str(payload.get('task_link') or '').strip()[:500]
+                if link:
+                    from urllib.parse import urlparse
+                    parsed=urlparse(link)
+                    if parsed.scheme not in ('http','https') or not parsed.netloc: raise HTTPException(400,'Ссылка должна начинаться с https:// или http://')
+                fields.append('task_link=?'); values.append(link)
+            if 'reward_cents' in payload:
+                try: reward=int(payload.get('reward_cents') or 0)
+                except (TypeError,ValueError,OverflowError): raise HTTPException(400,'Некорректная награда')
+                if reward<1 or reward>100000000: raise HTTPException(400,'Укажи корректную награду')
+                fields.append('reward_cents=?'); values.append(reward)
+            image_data=str(payload.get('channel_photo_base64') or '').strip()
+            if image_data:
+                try: header,encoded=image_data.split(',',1); raw=base64.b64decode(encoded,validate=True)
+                except Exception: raise HTTPException(400,'Некорректное изображение задания')
+                is_png=raw.startswith(b'\x89PNG\r\n\x1a\n'); is_jpg=raw.startswith(b'\xff\xd8\xff')
+                if not (is_png or is_jpg): raise HTTPException(400,'Фото должно быть PNG или JPG')
+                if len(raw)>3*1024*1024: raise HTTPException(400,'Фото должно быть до 3 МБ')
+                import uuid
+                image_dir=TASK_AVATAR_DIR; image_dir.mkdir(parents=True,exist_ok=True)
+                filename=f'task_{uuid.uuid4().hex[:12]}.{"png" if is_png else "jpg"}'
+                (image_dir/filename).write_bytes(raw)
+                fields.append('channel_photo_url=?'); values.append('/static/task-avatars/'+filename)
+        if fields:
+            values.append(task_id)
+            await con.execute('UPDATE app_tasks SET '+', '.join(fields)+' WHERE id=?',values)
+        await con.commit()
     return {'ok':True}
 
 
