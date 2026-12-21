@@ -993,6 +993,14 @@ button.primary-btn:active,button.secondary-btn:active,.live-drop-mode:active,.in
 #topupPromoBanner>div:first-child{display:flex;align-items:center;gap:7px;color:#e3c8ff!important;font-size:12px!important;letter-spacing:.35px}
 #topupPromoPercent{display:inline-flex;padding:4px 8px;border-radius:999px;background:linear-gradient(100deg,#5b25c7,#a33cff);border:1px solid #c18aff;color:#fff;font-weight:1000;box-shadow:0 0 14px #913cff44}
 
+
+/* Reliable file picker and dedicated proof moderation UI */
+.proof-file-input{position:absolute!important;width:1px!important;height:1px!important;opacity:0!important;overflow:hidden!important;pointer-events:none!important}
+.proof-upload{width:100%;cursor:pointer;padding:16px 10px;border:1px dashed #a65bd0;border-radius:16px;background:linear-gradient(135deg,#6823a91c,#ffffff05)}
+.proof-upload:disabled{opacity:.55}.proof-submit{cursor:pointer;min-height:54px}.proof-submit:disabled{cursor:wait}
+.admin-proof-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.admin-proof-tabs button{border:1px solid #55358a;background:#17132d;color:#c5b4e8;border-radius:12px;padding:12px 7px;font-size:10px;font-weight:900}.admin-proof-tabs button.active{background:linear-gradient(110deg,#6327cf,#a52bdf);color:#fff;border-color:#b56aff}.admin-proof-tabs span{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:20px;background:#fff2;color:#fff}
+.admin-proof-card{padding:13px;margin:9px 0;border:1px solid #67409b;border-radius:15px;background:linear-gradient(140deg,#21163a,#111126)}.admin-proof-card-head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.admin-proof-card-head b{display:block;font-size:13px}.admin-proof-card-head small{display:block;color:#a99ac5;font-size:10px;margin-top:5px}.admin-proof-card-head strong{color:#dda4ff;font-size:12px;white-space:nowrap}.admin-proof-card .proof-admin-images img{width:78px;height:78px;object-fit:cover}.admin-proof-card-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.admin-proof-card-actions button{border:0;border-radius:10px;padding:11px 6px;background:linear-gradient(110deg,#6e2be8,#aa2be9);color:#fff;font-size:10px;font-weight:900}.admin-proof-card-actions button.reject{background:#382033;border:1px solid #a34a70;color:#ffc1d3}.proof-edit-modal{display:flex;flex-direction:column;gap:10px}.proof-edit-modal label{display:flex;flex-direction:column;gap:5px;color:#d9b4f4;font-size:10px;font-weight:900;letter-spacing:.06em}.proof-edit-modal .trade-input{width:100%;box-sizing:border-box;color:#fff;background:#111020;border:1px solid #65428c;border-radius:11px;padding:11px}.proof-edit-modal textarea{resize:vertical;min-height:100px}
+
 </style>
 
 <style>/* BOT PRACTICE — detailed round-by-round results */
@@ -2019,8 +2027,9 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <input class="trade-input" id="adminTaskReward" type="number" min="0.01" step="0.01" placeholder="Награда, 🌑">
     <button class="primary-btn" onclick="adminCreateTask()">ДОБАВИТЬ ЗАДАНИЕ</button>
     <div class="small-label" style="margin-top:16px">УПРАВЛЕНИЕ ЗАДАНИЯМИ</div>
-    <div id="adminTaskList" class="admin-task-list"></div>
-    <div class="small-label" style="margin-top:14px">ЗАЯВКИ НА ПРОВЕРКУ ЗАДАНИЙ И CONCUBOT</div><div id="adminTaskSubmissions" class="admin-task-list">Загрузка...</div>
+    <div class="admin-proof-tabs"><button type="button" class="active" data-admin-task-tab="manage" onclick="switchAdminTaskTab('manage')">МОИ ЗАДАНИЯ</button><button type="button" data-admin-task-tab="review" onclick="switchAdminTaskTab('review')">ПРОВЕРКА СКРИНШОТОВ <span id="adminProofPendingCount">0</span></button></div>
+    <section id="adminTaskManageTab"><div id="adminTaskList" class="admin-task-list"></div><div class="small-label" style="margin-top:14px">ДРУГИЕ ЗАЯВКИ · CONCUBOT И РУЧНЫЕ</div><div id="adminTaskSubmissions" class="admin-task-list">Загрузка...</div></section>
+    <section id="adminTaskReviewTab" style="display:none"><div class="small-label" style="margin:8px 0">УНИВЕРСАЛЬНЫЕ ЗАДАНИЯ · СКРИНШОТЫ ПОЛЬЗОВАТЕЛЕЙ</div><div id="adminProofSubmissions" class="admin-task-list">Загрузка заявок...</div></section>
     <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
     <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
     <h3 style="margin:0 0 10px">🎟️ ПРОМОКОДЫ · БЕСПЛАТНЫЙ КЕЙС</h3>
@@ -4737,26 +4746,69 @@ let proofTaskFiles=[];
 function openProofTask(id){
  const t=jakoniTaskItems.find(x=>Number(x.id)===Number(id)); if(!t)return;
  proofTaskFiles=[];
- const old=document.getElementById('jakoniProofModal'); if(old)old.remove();
+ document.getElementById('jakoniProofModal')?.remove();
  const link=String(t.task_link||'').trim();
  const modal=document.createElement('div'); modal.id='jakoniProofModal'; modal.className='proof-modal-backdrop';
- modal.innerHTML=`<section class="proof-modal"><header><div><small>JAKONI UP · ЗАДАНИЕ</small><h3>${escapeHtml(t.title)}</h3></div><button class="proof-close" onclick="closeProofTask()">×</button></header><div class="proof-condition"><b>📋 УСЛОВИЯ ВЫПОЛНЕНИЯ</b><p>${escapeHtml(t.description||'Выполни задание и приложи подтверждение.')}</p>${link?`<button class="proof-link" onclick="openProofTaskLink('${encodeURIComponent(link)}')">↗ ПЕРЕЙТИ ПО ССЫЛКЕ</button>`:''}</div><div class="proof-upload-title">ПОДТВЕРЖДЕНИЕ ВЫПОЛНЕНИЯ <span>ДО 3 ФОТО</span></div><label class="proof-upload"><input id="proofTaskInput" type="file" accept="image/png,image/jpeg" multiple hidden onchange="handleProofTaskFiles(this)"><span>＋</span><b>ПРИКРЕПИТЬ СКРИНШОТ</b><small>PNG или JPG · до 3 МБ каждый</small></label><div id="proofTaskPreview" class="proof-preview"></div><button class="proof-submit" id="proofTaskSubmit" onclick="sendProofTask(${Number(t.id)})">ОТПРАВИТЬ НА ПРОВЕРКУ</button><small class="proof-footnote">После отправки заявка поступит администратору. Награда начисляется после одобрения.</small></section>`;
+ modal.innerHTML=`<section class="proof-modal" role="dialog" aria-modal="true"><header><div><small>JAKONI UP · ЗАДАНИЕ</small><h3>${escapeHtml(t.title)}</h3></div><button type="button" class="proof-close" id="proofTaskClose">×</button></header><div class="proof-condition"><b>📋 УСЛОВИЯ ВЫПОЛНЕНИЯ</b><p>${escapeHtml(t.description||'Выполни задание и приложи подтверждение.')}</p>${link?`<button type="button" class="proof-link" id="proofTaskLink">↗ ПЕРЕЙТИ ПО ССЫЛКЕ</button>`:''}</div><div class="proof-upload-title">ПОДТВЕРЖДЕНИЕ ВЫПОЛНЕНИЯ <span>ДО 3 ФОТО</span></div><input id="proofTaskInput" class="proof-file-input" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" multiple><button type="button" class="proof-upload" id="proofTaskPickButton"><span>＋</span><b>ПРИКРЕПИТЬ СКРИНШОТ</b><small>PNG или JPG · до 3 МБ каждый · максимум 3 фото</small></button><div id="proofTaskPreview" class="proof-preview"></div><button type="button" class="proof-submit" id="proofTaskSubmit">ОТПРАВИТЬ НА ПРОВЕРКУ</button><small class="proof-footnote">После отправки заявка поступит администратору. Награда начисляется после одобрения.</small></section>`;
  modal.addEventListener('click',e=>{if(e.target===modal)closeProofTask()}); document.body.appendChild(modal);
+ document.getElementById('proofTaskClose')?.addEventListener('click',closeProofTask);
+ document.getElementById('proofTaskPickButton')?.addEventListener('click',()=>document.getElementById('proofTaskInput')?.click());
+ document.getElementById('proofTaskInput')?.addEventListener('change',e=>handleProofTaskFiles(e.currentTarget));
+ document.getElementById('proofTaskSubmit')?.addEventListener('click',()=>sendProofTask(Number(t.id)));
+ if(link)document.getElementById('proofTaskLink')?.addEventListener('click',()=>openProofTaskLink(encodeURIComponent(link)));
 }
-function closeProofTask(){document.getElementById('jakoniProofModal')?.remove();proofTaskFiles=[];}
+function closeProofTask(){document.getElementById('jakoniProofModal')?.remove();proofTaskFiles.forEach(x=>{if(x.previewUrl)URL.revokeObjectURL(x.previewUrl)});proofTaskFiles=[];}
 function openProofTaskLink(encoded){const raw=decodeURIComponent(encoded);try{const u=new URL(raw);if(!['http:','https:'].includes(u.protocol))throw 0;if(['t.me','www.t.me','telegram.me'].includes(u.hostname)){if(tg?.openTelegramLink)tg.openTelegramLink(u.href);else location.href=u.href;}else if(tg?.openLink)tg.openLink(u.href);else window.open(u.href,'_blank','noopener');}catch(e){notify('Ссылка задания некорректна');}}
-function handleProofTaskFiles(input){
- const files=Array.from(input.files||[]); if(proofTaskFiles.length+files.length>3){notify('Можно прикрепить не более 3 скриншотов');input.value='';return;}
- for(const f of files){if(!['image/png','image/jpeg'].includes(f.type)||f.size>3*1024*1024){notify('Каждый скриншот должен быть PNG/JPG до 3 МБ');continue;}proofTaskFiles.push(f);}
- const box=document.getElementById('proofTaskPreview');if(box)box.innerHTML=proofTaskFiles.map((f,i)=>`<div class="proof-thumb"><img src="${URL.createObjectURL(f)}"><button onclick="removeProofTaskFile(${i})">×</button></div>`).join(''); input.value='';
+async function normalizeProofImage(file){
+ if(!['image/png','image/jpeg'].includes(file.type))throw new Error('Поддерживаются только PNG и JPG');
+ if(file.size>3*1024*1024)throw new Error('Каждый исходный скриншот должен быть до 3 МБ');
+ // Re-encode in-browser to avoid Telegram WebView / Railway request-size failures.
+ const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('Не удалось прочитать изображение'));r.readAsDataURL(file)});
+ const img=await new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(new Error('Не удалось открыть изображение'));im.src=data});
+ const scale=Math.min(1,1800/Math.max(img.width,img.height));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
+ const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+ let quality=.86,blob=await new Promise(r=>canvas.toBlob(r,'image/jpeg',quality));while(blob&&blob.size>1800*1024&&quality>.5){quality-=.08;blob=await new Promise(r=>canvas.toBlob(r,'image/jpeg',quality));}
+ if(!blob)throw new Error('Не удалось подготовить скриншот');
+ const out=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(blob)});
+ return {data:out,previewUrl:URL.createObjectURL(blob),name:file.name};
 }
-function removeProofTaskFile(i){proofTaskFiles.splice(i,1);const box=document.getElementById('proofTaskPreview');if(box)box.innerHTML=proofTaskFiles.map((f,n)=>`<div class="proof-thumb"><img src="${URL.createObjectURL(f)}"><button onclick="removeProofTaskFile(${n})">×</button></div>`).join('');}
+async function handleProofTaskFiles(input){
+ const files=Array.from(input.files||[]);if(proofTaskFiles.length+files.length>3){notify('Можно прикрепить не более 3 скриншотов');input.value='';return;}
+ const button=document.getElementById('proofTaskPickButton');if(button)button.disabled=true;
+ try{for(const file of files){try{proofTaskFiles.push(await normalizeProofImage(file));}catch(e){notify(e.message||'Не удалось обработать файл');}}
+ renderProofTaskPreview();}finally{if(button)button.disabled=false;input.value='';}
+}
+function renderProofTaskPreview(){const box=document.getElementById('proofTaskPreview');if(!box)return;box.innerHTML=proofTaskFiles.map((f,i)=>`<div class="proof-thumb"><img src="${f.previewUrl}" alt="Скриншот ${i+1}"><button type="button" aria-label="Удалить скриншот" data-proof-remove="${i}">×</button></div>`).join('');box.querySelectorAll('[data-proof-remove]').forEach(b=>b.addEventListener('click',()=>removeProofTaskFile(Number(b.dataset.proofRemove))));}
+function removeProofTaskFile(i){const f=proofTaskFiles.splice(i,1)[0];if(f?.previewUrl)URL.revokeObjectURL(f.previewUrl);renderProofTaskPreview();}
 async function sendProofTask(id){
  if(!proofTaskFiles.length){notify('Прикрепи хотя бы один скриншот');return;}
  const btn=document.getElementById('proofTaskSubmit');if(btn){btn.disabled=true;btn.textContent='ОТПРАВЛЯЕМ…';}
- try{const screenshots=await Promise.all(proofTaskFiles.map(f=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})));
- const d=await api(`/api/tasks/${id}/submit-proof`,'POST',{screenshots});notify(d.message||'Заявка отправлена');closeProofTask();await loadTasks();}
+ try{const screenshots=proofTaskFiles.map(f=>f.data);const d=await api(`/api/tasks/${id}/submit-proof`,'POST',{screenshots});notify(d.message||'Заявка отправлена');closeProofTask();await loadTasks();}
  catch(e){notify(e.message||'Не удалось отправить скриншоты');if(btn){btn.disabled=false;btn.textContent='ОТПРАВИТЬ НА ПРОВЕРКУ';}}
+}
+
+function switchAdminTaskTab(tab){
+ const review=tab==='review';document.getElementById('adminTaskManageTab').style.display=review?'none':'block';document.getElementById('adminTaskReviewTab').style.display=review?'block':'none';
+ document.querySelectorAll('[data-admin-task-tab]').forEach(b=>b.classList.toggle('active',b.dataset.adminTaskTab===(review?'review':'manage')));
+ if(review)loadAdminProofSubmissions();
+}
+async function loadAdminProofSubmissions(page=0){
+ const el=document.getElementById('adminProofSubmissions');if(!el||!profile?.is_admin)return;const offset=Math.max(0,Number(page)||0)*10;
+ try{const d=await api('/api/admin/task-submissions?proof_only=1&limit=10&offset='+offset);const count=document.getElementById('adminProofPendingCount');if(count)count.textContent=String(d.total||0);
+ el.innerHTML=(d.items||[]).map(x=>`<article class="admin-proof-card"><div class="admin-proof-card-head"><div><b>${escapeHtml(x.title)}</b><small>${escapeHtml(x.name)} · ID ${x.user_id} · ${new Date(Number(x.submitted_at)*1000).toLocaleString('ru-RU')}</small></div><strong>+${money(x.reward_cents||0)} 🌑</strong></div><div class="proof-admin-images">${(x.screenshots||[]).map((src,i)=>`<a href="${escapeHtml(src)}" target="_blank" rel="noopener"><img src="${escapeHtml(src)}" alt="Скриншот ${i+1}"></a>`).join('')||'<span>Скриншоты не найдены</span>'}</div><div class="admin-proof-card-actions"><button type="button" onclick="reviewTaskSubmission(${x.id},'approve',true)">✓ ОДОБРИТЬ И НАЧИСЛИТЬ</button><button type="button" class="reject" onclick="reviewTaskSubmission(${x.id},'reject',true)">ОТКЛОНИТЬ</button></div></article>`).join('')||'<div class="muted">Нет заявок на проверку.</div>';
+ el.innerHTML+=`<div class="admin-pagination"><button ${offset===0?'disabled':''} onclick="loadAdminProofSubmissions(${Math.max(0,page-1)})">← Назад</button><span>Страница ${page+1} · ${Number(d.total||0)} заявок</span><button ${!d.has_more?'disabled':''} onclick="loadAdminProofSubmissions(${page+1})">Далее →</button></div>`;
+ }catch(e){el.innerHTML=`<div class="muted">Не удалось загрузить заявки: ${escapeHtml(e.message||'ошибка')}</div>`;}
+}
+
+
+async function editProofTask(id){
+ try{const d=await api('/api/admin/tasks');const t=(d.tasks||[]).find(x=>Number(x.id)===Number(id));if(!t)return;
+ document.getElementById('jakoniEditProofTaskModal')?.remove();const wrap=document.createElement('div');wrap.id='jakoniEditProofTaskModal';wrap.className='proof-modal-backdrop';
+ wrap.innerHTML=`<section class="proof-modal proof-edit-modal"><header><div><small>JAKONI UP · АДМИНИСТРИРОВАНИЕ</small><h3>Редактирование задания</h3></div><button type="button" class="proof-close" id="editProofClose">×</button></header><label>НАЗВАНИЕ<input id="editProofTitle" class="trade-input" maxlength="120" value="${escapeHtml(t.title)}"></label><label>УСЛОВИЯ<textarea id="editProofDescription" class="trade-input" maxlength="500" rows="5">${escapeHtml(t.description||'')}</textarea></label><label>ССЫЛКА<input id="editProofLink" class="trade-input" type="url" value="${escapeHtml(t.task_link||'')}"></label><label>НАГРАДА В КРИСТАЛЛАХ<input id="editProofReward" class="trade-input" type="number" min="0.01" step="0.01" value="${(Number(t.reward_cents||0)/100).toFixed(2)}"></label><label>ФОТО ЗАДАНИЯ<input id="editProofPhoto" class="trade-input" type="file" accept="image/png,image/jpeg"><small>PNG/JPG · до 3 МБ. Если не выбирать — останется прежнее фото.</small></label><img id="editProofPhotoPreview" src="${escapeHtml(t.channel_photo_url||'')}" style="${t.channel_photo_url?'':'display:none;'}width:76px;height:76px;object-fit:cover;border-radius:13px"><button type="button" class="proof-submit" id="editProofSave">СОХРАНИТЬ ИЗМЕНЕНИЯ</button></section>`;
+ document.body.appendChild(wrap);const close=()=>wrap.remove();wrap.addEventListener('click',e=>{if(e.target===wrap)close()});document.getElementById('editProofClose').onclick=close;
+ const fileInput=document.getElementById('editProofPhoto');fileInput.onchange=()=>{const f=fileInput.files?.[0],im=document.getElementById('editProofPhotoPreview');if(f){if(!['image/png','image/jpeg'].includes(f.type)||f.size>3*1024*1024){notify('Фото должно быть PNG/JPG до 3 МБ');fileInput.value='';return;}im.src=URL.createObjectURL(f);im.style.display='block';}};
+ document.getElementById('editProofSave').onclick=async()=>{const btn=document.getElementById('editProofSave');btn.disabled=true;btn.textContent='СОХРАНЯЕМ…';try{let photo='';const f=fileInput.files?.[0];if(f)photo=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)});await api('/api/admin/tasks/'+id,'PATCH',{title:document.getElementById('editProofTitle').value,description:document.getElementById('editProofDescription').value,task_link:document.getElementById('editProofLink').value,reward_cents:Math.round(Number(document.getElementById('editProofReward').value)*100),channel_photo_base64:photo});notify('Задание обновлено');close();await Promise.all([loadAdminTasks(),loadTasks()]);}catch(e){notify(e.message||'Не удалось сохранить');btn.disabled=false;btn.textContent='СОХРАНИТЬ ИЗМЕНЕНИЯ';}};
+ }catch(e){notify(e.message||'Не удалось открыть редактор');}
 }
 
 async function loadTasks() {
@@ -4785,7 +4837,7 @@ async function loadTasks() {
     // Admin-only panels are isolated from the public task list.
     // Load only loaders that are actually defined in this build. A missing optional
     // subscription-case loader must never abort the remaining admin catalog requests.
-    for(const fn of [loadAdminTasks,loadAdminTaskSubmissions,loadAdminPromos]){
+    for(const fn of [loadAdminTasks,loadAdminTaskSubmissions,loadAdminProofSubmissions,loadAdminPromos]){
       try{await withTimeout(Promise.resolve().then(fn),'Загрузка панели администратора',10000);}catch(e){console.warn('[JAKONI tasks]',e);}
     }
 }
@@ -4795,7 +4847,7 @@ async function loadAdminTaskSubmissions(page=0){
  adminTaskSubmissionsPage=Math.max(0,Number(page)||0);const el=document.getElementById('adminTaskSubmissions');if(!el||!profile?.is_admin)return;
  try{const d=await api('/api/admin/task-submissions?limit=10&offset='+(adminTaskSubmissionsPage*10));el.innerHTML=(d.items||[]).map(x=>`<div class=\"admin-task-row proof-admin-row\"><div><b>${escapeHtml(x.name)}</b><small>${escapeHtml(x.title)} · Telegram ID ${x.user_id}</small>${(x.screenshots||[]).length?`<div class=\"proof-admin-images\">${x.screenshots.map((src,i)=>`<a href=\"${escapeHtml(src)}\" target=\"_blank\"><img src=\"${escapeHtml(src)}\" alt=\"Скриншот ${i+1}\"></a>`).join('')}</div>`:''}</div><div class=\"admin-task-actions\"><button onclick=\"reviewTaskSubmission(${x.id},'approve')\">ОДОБРИТЬ</button><button onclick=\"reviewTaskSubmission(${x.id},'reject')\">ОТКЛОНИТЬ</button></div></div>`).join('')||'<div class=\"muted\">Нет заявок на проверку</div>';el.innerHTML+=`<div class=\"admin-pagination\"><button ${adminTaskSubmissionsPage===0?'disabled':''} onclick=\"loadAdminTaskSubmissions(${adminTaskSubmissionsPage-1})\">← Назад</button><span>Страница ${adminTaskSubmissionsPage+1} · ${Number(d.total||0)} заявок</span><button ${!d.has_more?'disabled':''} onclick=\"loadAdminTaskSubmissions(${adminTaskSubmissionsPage+1})\">Далее →</button></div>`;}catch(e){el.textContent=e.message;}
 }
-async function reviewTaskSubmission(id,action){if(!confirm(action==='approve'?'Подтвердить голос и начислить награду?':'Отклонить заявку?'))return;try{await api('/api/admin/task-submissions/'+id,'POST',{action});notify('Заявка обработана');await loadAdminTaskSubmissions();}catch(e){notify(e.message);}}
+async function reviewTaskSubmission(id,action,proofOnly=false){if(!confirm(action==='approve'?'Одобрить задание и начислить пользователю награду?':'Отклонить заявку?'))return;try{await api('/api/admin/task-submissions/'+id,'POST',{action});notify(action==='approve'?'Задание одобрено, награда начислена':'Заявка отклонена');if(proofOnly)await loadAdminProofSubmissions();else await loadAdminTaskSubmissions();await loadTasks();}catch(e){notify(e.message);}}
 
 async function loadAdminTasks() {
     const el = document.getElementById('adminTaskList');
@@ -4804,7 +4856,7 @@ async function loadAdminTasks() {
         const data = await api('/api/admin/tasks');
         el.innerHTML = data.tasks.length ? data.tasks.map(t => `<div class="admin-task-row">
             <div><b>${escapeHtml(t.title)}</b><small>${t.active ? 'Активно' : 'Выключено'} · ${t.task_type==='giveaway' ? 'Участников: '+Number(t.participants||0) : '+'+money(t.reward_cents)+' 🌑'+(t.task_type==='proof'?' · СКРИНШОТЫ / РУЧНАЯ ПРОВЕРКА':'')}</small></div>
-            <div class="admin-task-actions">${t.task_type==='giveaway' ? `<button onclick="showGiveawayParticipants(${t.id})">УЧАСТНИКИ</button><button onclick="adminAddTaskGiveawayParticipant(${t.id})">+ УЧАСТНИК</button><button onclick="adminChooseTaskGiveawayWinner(${t.id})">ВЫБРАТЬ ПОБЕДИТЕЛЯ</button>` : ''}<button onclick="toggleAdminTask(${t.id},${t.active})">${t.active ? 'ВЫКЛ' : 'ВКЛ'}</button><button onclick="deleteAdminTask(${t.id})">УДАЛИТЬ</button></div>
+            <div class="admin-task-actions">${t.task_type==='giveaway' ? `<button onclick="showGiveawayParticipants(${t.id})">УЧАСТНИКИ</button><button onclick="adminAddTaskGiveawayParticipant(${t.id})">+ УЧАСТНИК</button><button onclick="adminChooseTaskGiveawayWinner(${t.id})">ВЫБРАТЬ ПОБЕДИТЕЛЯ</button>` : ''}${t.task_type==='proof'?`<button onclick="editProofTask(${t.id})">РЕДАКТИРОВАТЬ</button>`:''}<button onclick="toggleAdminTask(${t.id},${t.active})">${t.active ? 'ВЫКЛ' : 'ВКЛ'}</button><button onclick="deleteAdminTask(${t.id})">УДАЛИТЬ</button></div>
         </div>`).join('') : '<div class="muted" style="font-size:10px">Заданий пока нет.</div>';
     } catch(e) { el.innerHTML = `<div class="muted">${escapeHtml(e.message)}</div>`; }
 }
