@@ -7141,6 +7141,204 @@ async def claim_daily_username(user=Depends(authorized_user)):
     return {'ok': True, 'reward_cents': reward}
 
 
+async def ensure_deposit_race_schema(con):
+    await con.execute("""CREATE TABLE IF NOT EXISTS deposit_race_settings (
+        id INTEGER PRIMARY KEY CHECK(id=1), started_at REAL NOT NULL DEFAULT 0,
+        ends_at REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0
+    )""")
+    await con.execute("INSERT OR IGNORE INTO deposit_race_settings(id) VALUES(1)")
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_economy_deposit_race ON economy_events(event_type,created_at,user_id)')
+    await con.execute("""CREATE TABLE IF NOT EXISTS deposit_race_prizes (
+        place INTEGER PRIMARY KEY CHECK(place BETWEEN 1 AND 10),
+        reward_cents INTEGER NOT NULL DEFAULT 0,
+        prize_type TEXT NOT NULL DEFAULT 'coins',
+        skin_name TEXT NOT NULL DEFAULT '', skin_image_url TEXT NOT NULL DEFAULT ''
+    )""")
+    await con.execute("""CREATE TABLE IF NOT EXISTS deposit_race_completions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, started_at REAL NOT NULL UNIQUE,
+        ended_at REAL NOT NULL, winners_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending', created_at REAL NOT NULL
+    )""")
+    await con.execute("""CREATE TABLE IF NOT EXISTS deposit_race_completion_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, completion_id INTEGER NOT NULL,
+        place INTEGER NOT NULL, user_id INTEGER NOT NULL, action TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '', decided_at REAL NOT NULL,
+        telegram_sent INTEGER NOT NULL DEFAULT 0, UNIQUE(completion_id,place)
+    )""")
+
+
+def _deposit_race_prizes_payload(rows):
+    return [{'place':int(r[0]),'reward_cents':int(r[1] or 0),'prize_type':str(r[2] or 'coins'),
+             'skin_name':str(r[3] or ''),'skin_image_url':str(r[4] or '')} for r in rows]
+
+
+async def finalize_expired_deposit_race(con, now=None):
+    now=float(now or time.time())
+    await ensure_deposit_race_schema(con)
+    cur=await con.execute('SELECT started_at,ends_at,active FROM deposit_race_settings WHERE id=1'); cfg=await cur.fetchone()
+    if not cfg or not float(cfg[0] or 0) or not float(cfg[1] or 0) or now<float(cfg[1]): return None
+    started,ends=float(cfg[0]),float(cfg[1])
+    cur=await con.execute('SELECT id FROM deposit_race_completions WHERE started_at=?',(started,))
+    if await cur.fetchone():
+        await con.execute('UPDATE deposit_race_settings SET active=0 WHERE id=1'); return None
+    cur=await con.execute("""SELECT e.user_id,COUNT(*) AS deposits,
+        COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
+        COALESCE(p.username,'') AS username
+        FROM economy_events e LEFT JOIN app_user_profiles p ON p.user_id=e.user_id
+        WHERE e.event_type LIKE '%deposit%' AND e.amount_cents>0 AND e.event_type NOT LIKE '%refund%'
+          AND e.created_at>=? AND e.created_at<=?
+          AND NOT EXISTS(SELECT 1 FROM economy_events rf WHERE rf.user_id=e.user_id AND rf.event_type LIKE '%refund%'
+            AND json_extract(rf.details_json,'$.charge_id')=json_extract(e.details_json,'$.charge_id'))
+        GROUP BY e.user_id ORDER BY deposits DESC,MIN(e.created_at) ASC LIMIT 10""",(started,ends))
+    rows=await cur.fetchall(); cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes')
+    prize_map={int(x[0]):x for x in await cur.fetchall()}; winners=[]
+    for place,row in enumerate(rows,1):
+        prize=prize_map.get(place,(place,0,'coins','',''))
+        winners.append({'place':place,'user_id':int(row[0]),'name':str(row[2] or row[3] or 'Участник'),'username':str(row[3] or ''),
+            'deposits':int(row[1] or 0),'reward_cents':int(prize[1] or 0),'prize_type':str(prize[2] or 'coins'),
+            'skin_name':str(prize[3] or ''),'skin_image_url':str(prize[4] or '')})
+    await con.execute('INSERT INTO deposit_race_completions(started_at,ended_at,winners_json,status,created_at) VALUES(?,?,?,\'pending\',?)',
+        (started,now,json.dumps(winners,ensure_ascii=False),now))
+    await con.execute('UPDATE deposit_race_settings SET active=0 WHERE id=1')
+    print(f'[JAKONI_DEPOSIT_RACE_FINISHED] started_at={started} winners={len(winners)}')
+    return winners
+
+
+@app.get('/api/deposit-race')
+async def get_deposit_race(user=Depends(authorized_user)):
+    uid=int(user['id']); now=time.time()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        con.row_factory=aiosqlite.Row
+        await ensure_deposit_race_schema(con)
+        await finalize_expired_deposit_race(con,now)
+        cur=await con.execute('SELECT started_at,ends_at,active FROM deposit_race_settings WHERE id=1')
+        cfg=await cur.fetchone(); started=float(cfg['started_at'] or 0); ends=float(cfg['ends_at'] or 0); active=bool(cfg['active']) and now<ends
+        if bool(cfg['active']) and not active:
+            await con.execute('UPDATE deposit_race_settings SET active=0 WHERE id=1'); await con.commit()
+        if started>0:
+            cur=await con.execute("""SELECT e.user_id, COUNT(*) AS deposits,
+                COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
+                COALESCE(p.username,'') AS username,COALESCE(p.photo_url,'') AS photo_url
+                FROM economy_events e LEFT JOIN app_user_profiles p ON p.user_id=e.user_id
+                WHERE e.event_type LIKE '%deposit%' AND e.amount_cents>0
+                  AND e.event_type NOT LIKE '%refund%' AND e.created_at>=? AND e.created_at<=?
+                  AND NOT EXISTS (SELECT 1 FROM economy_events rf WHERE rf.user_id=e.user_id AND rf.event_type LIKE '%refund%' AND json_extract(rf.details_json,'$.charge_id')=json_extract(e.details_json,'$.charge_id'))
+                GROUP BY e.user_id ORDER BY deposits DESC, MIN(e.created_at) ASC LIMIT 50""",(started, min(ends or now,now)))
+            rows=await cur.fetchall()
+        else: rows=[]
+        cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes ORDER BY place')
+        prizes=_deposit_race_prizes_payload(await cur.fetchall())
+    leaderboard=[]
+    for i,r in enumerate(rows,1):
+        leaderboard.append({'place':i,'telegram_id':int(r['user_id']),'name':str(r['display_name'] or r['username'] or 'Участник'),
+            'username':str(r['username'] or ''),'avatar':str(r['photo_url'] or ''),'deposits':int(r['deposits'] or 0)})
+    mine=next((x for x in leaderboard if x['telegram_id']==uid),None)
+    return {'ok':True,'race':{'active':active,'started_at':started,'ends_at':ends,'remaining_seconds':max(0,int(ends-now)) if active else 0},
+            'leaderboard':leaderboard,'my_place':mine['place'] if mine else None,'my_deposits':mine['deposits'] if mine else 0,'prizes':prizes}
+
+
+@app.get('/api/admin/deposit-race/completions')
+async def admin_deposit_race_completions(user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con); cur=await con.execute('SELECT id,started_at,ended_at,winners_json,status FROM deposit_race_completions ORDER BY id DESC LIMIT 30'); comps=await cur.fetchall(); out=[]
+        for c in comps:
+            try: winners=json.loads(c[3] or '[]')
+            except Exception: winners=[]
+            dc=await con.execute('SELECT place,user_id,action,reason,telegram_sent FROM deposit_race_completion_decisions WHERE completion_id=?',(c[0],))
+            decisions={int(x[0]):{'user_id':int(x[1]),'action':x[2],'reason':x[3],'telegram_sent':bool(x[4])} for x in await dc.fetchall()}
+            for w in winners: w['decision']=decisions.get(int(w.get('place',0)))
+            out.append({'id':int(c[0]),'started_at':float(c[1]),'ended_at':float(c[2]),'status':c[4],'winners':winners})
+    return {'completions':out}
+
+
+@app.post('/api/admin/deposit-race/completions/{completion_id}/decision')
+async def admin_deposit_race_decision(completion_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user); place=int(payload.get('place',0) or 0); action=str(payload.get('action','')).lower().strip(); reason=str(payload.get('reason','')).strip()[:500]
+    if not 1<=place<=10 or action not in ('award','cancel') or not reason: raise HTTPException(400,'Проверь место, решение и комментарий')
+    now=time.time(); uid=0
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con); await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT winners_json FROM deposit_race_completions WHERE id=?',(completion_id,)); comp=await cur.fetchone()
+        if not comp: await con.rollback(); raise HTTPException(404,'Завершённая гонка не найдена')
+        try: winners=json.loads(comp[0] or '[]')
+        except Exception: winners=[]
+        winner=next((w for w in winners if int(w.get('place',0))==place),None)
+        if not winner: await con.rollback(); raise HTTPException(404,'Победитель не найден')
+        uid=int(winner['user_id']); cur=await con.execute('SELECT 1 FROM deposit_race_completion_decisions WHERE completion_id=? AND place=?',(completion_id,place))
+        if await cur.fetchone(): await con.rollback(); raise HTTPException(409,'Решение по этому призу уже принято')
+        if action=='award':
+            if winner.get('prize_type')=='skin' and winner.get('skin_name'):
+                cur=await con.execute('SELECT image_url,price_cents FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1',(winner['skin_name'],winner['skin_name'])); item=await cur.fetchone()
+                image=str((item[0] if item else '') or winner.get('skin_image_url') or ''); value=int((item[1] if item else 0) or winner.get('reward_cents') or 0)
+                await con.execute("INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?, 'available',?)",(uid,winner['skin_name'],image,value,f'deposit_race:{completion_id}:{place}'))
+                prize_text='скин «'+str(winner['skin_name'])+'»'
+            else:
+                amount=int(winner.get('reward_cents') or 0)
+                if amount>0:
+                    cur=await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(amount,amount,uid))
+                    if cur.rowcount!=1: await con.rollback(); raise HTTPException(404,'Пользователь не найден')
+                    await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,amount,f'Приз гонки деперов #{completion_id}, место {place}'))
+                prize_text=f'{amount/100:.2f} 🌑'
+            message=f'💎 Гонка деперов завершена!\n\nТы занял(а) {place} место ({int(winner.get("deposits") or 0)} депозитов). Администратор подтвердил выдачу приза: {prize_text}.\n\nКомментарий: {reason}'
+        else: message=f'💎 Гонка деперов завершена. Ты занял(а) {place} место, но выдача приза отменена.\n\nКомментарий: {reason}'
+        await con.execute('INSERT INTO deposit_race_completion_decisions(completion_id,place,user_id,action,reason,decided_at,telegram_sent) VALUES(?,?,?,?,?,?,0)',(completion_id,place,uid,action,reason,now))
+        cur=await con.execute('SELECT COUNT(*) FROM deposit_race_completion_decisions WHERE completion_id=?',(completion_id,)); decided=int((await cur.fetchone())[0])
+        if decided>=len(winners): await con.execute("UPDATE deposit_race_completions SET status='processed' WHERE id=?",(completion_id,))
+        await con.commit()
+    try:
+        await telegram_bot_api('sendMessage',{'chat_id':uid,'text':message})
+        async with aiosqlite.connect(DB_PATH,timeout=30) as con: await con.execute('UPDATE deposit_race_completion_decisions SET telegram_sent=1 WHERE completion_id=? AND place=?',(completion_id,place)); await con.commit()
+    except Exception as exc: print(f'[JAKONI_DEPOSIT_RACE_DM_FAILED] user={uid} completion={completion_id} error={type(exc).__name__}')
+    return {'ok':True,'user_id':uid,'action':action}
+
+
+@app.post('/api/admin/deposit-race/start')
+async def admin_start_deposit_race(payload:dict=None,user=Depends(authorized_user)):
+    require_admin(user); payload=payload or {}
+    try: days=int(payload.get('days',7) or 0); hours=int(payload.get('hours',0) or 0); minutes=int(payload.get('minutes',0) or 0)
+    except (TypeError,ValueError,OverflowError): raise HTTPException(400,'Укажи корректную продолжительность гонки')
+    if days<0 or hours<0 or hours>23 or minutes<0 or minutes>59: raise HTTPException(400,'Некорректная продолжительность гонки')
+    duration=days*86400+hours*3600+minutes*60
+    if duration<60 or duration>365*86400: raise HTTPException(400,'Продолжительность должна быть от 1 минуты до 365 дней')
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con)
+        await con.execute('UPDATE deposit_race_settings SET started_at=?,ends_at=?,active=1 WHERE id=1',(now,now+duration)); await con.commit()
+    return {'ok':True,'started_at':now,'ends_at':now+duration,'duration_seconds':duration}
+
+
+@app.post('/api/admin/deposit-race/stop')
+async def admin_stop_deposit_race(user=Depends(authorized_user)):
+    require_admin(user); now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con); await con.execute('UPDATE deposit_race_settings SET active=0,ends_at=MIN(ends_at,?) WHERE id=1',(now,)); await con.commit()
+    return {'ok':True}
+
+
+@app.put('/api/admin/deposit-race/prizes')
+async def admin_deposit_race_prizes(payload:dict,user=Depends(authorized_user)):
+    require_admin(user); prizes=payload.get('prizes',[])
+    if not isinstance(prizes,list) or len(prizes)!=10 or any(not isinstance(x,dict) for x in prizes): raise HTTPException(400,'Нужно указать призы для всех 10 мест')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con); await con.execute('BEGIN IMMEDIATE')
+        for row in prizes:
+            try: place=int(row.get('place',0)); reward=int(row.get('reward_cents',0))
+            except (TypeError,ValueError,OverflowError): await con.rollback(); raise HTTPException(400,'Некорректный приз')
+            kind=str(row.get('prize_type','coins')).lower(); name=str(row.get('skin_name','')).strip()[:160]
+            if not 1<=place<=10 or reward<0 or reward>100000000 or kind not in ('coins','skin'):
+                await con.rollback(); raise HTTPException(400,'Некорректный приз')
+            image=''
+            if kind=='skin':
+                cur=await con.execute('SELECT display_name,image_url FROM race_skin_catalog WHERE display_name=? OR market_hash_name=? LIMIT 1',(name,name)); skin=await cur.fetchone()
+                if not skin: await con.rollback(); raise HTTPException(400,f'Выбери скин из каталога для {place} места')
+                name,image=skin[0],skin[1]
+            await con.execute("""INSERT INTO deposit_race_prizes(place,reward_cents,prize_type,skin_name,skin_image_url) VALUES(?,?,?,?,?)
+                ON CONFLICT(place) DO UPDATE SET reward_cents=excluded.reward_cents,prize_type=excluded.prize_type,skin_name=excluded.skin_name,skin_image_url=excluded.skin_image_url""",(place,reward,kind,name,image))
+        await con.commit()
+    return {'ok':True}
+
+
 @app.post('/api/race/join')
 async def join_referral_race(user=Depends(authorized_user)):
     uid = int(user['id']); now = time.time()
@@ -7179,7 +7377,11 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
                 date_filter = ''
                 date_params = ()
             elif float(cfg[0] or 0) > 0 and float(cfg[1] or 0) > 0:
-                date_filter = "AND datetime(r.created_at) >= datetime(MAX(?,CAST(rp.joined_at AS INTEGER)), 'unixepoch') AND datetime(r.created_at) <= datetime(?, 'unixepoch')"
+                # Count referrals created during the race window, including referrals
+                # who joined before the inviter pressed the race opt-in button.
+                # users.created_at may be an ISO timestamp or a Unix timestamp in older DBs.
+                created_expr = "CASE WHEN CAST(r.created_at AS REAL) > 1000000000 THEN datetime(CAST(r.created_at AS REAL), 'unixepoch') ELSE datetime(r.created_at) END"
+                date_filter = f"AND {created_expr} >= datetime(?, 'unixepoch') AND {created_expr} <= datetime(?, 'unixepoch')"
                 date_params = (int(cfg[0]), int(cfg[1]))
             else:
                 date_filter = "AND datetime(r.created_at) >= datetime('now','-7 days')"
@@ -10094,8 +10296,8 @@ async def finalize_expired_referral_race(con, now=None):
         JOIN users u ON u.user_id=rp.user_id
         LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
         LEFT JOIN users r ON r.referrer_id=rp.user_id
-          AND datetime(r.created_at) >= datetime(MAX(?,CAST(rp.joined_at AS INTEGER)), 'unixepoch')
-          AND datetime(r.created_at) <= datetime(?, 'unixepoch')
+          AND (CASE WHEN CAST(r.created_at AS REAL) > 1000000000 THEN datetime(CAST(r.created_at AS REAL), 'unixepoch') ELSE datetime(r.created_at) END) >= datetime(?, 'unixepoch')
+          AND (CASE WHEN CAST(r.created_at AS REAL) > 1000000000 THEN datetime(CAST(r.created_at AS REAL), 'unixepoch') ELSE datetime(r.created_at) END) <= datetime(?, 'unixepoch')
         GROUP BY rp.user_id,p.display_name,p.username,rp.extra_referrals,rp.extra_points
         ORDER BY refs DESC, points DESC, rp.joined_at ASC LIMIT 10""", (int(started_at), int(ends_at)))
     rows = await cur.fetchall()
