@@ -11115,19 +11115,15 @@ async def _welcome_user_is_new(con, uid, launch_at):
         return False
     if not row:
         return False
-    try:
-        cur = await con.execute(
-            'SELECT 1 FROM app_welcome_case_excluded_users WHERE user_id=?', (int(uid),)
-        )
-        if await cur.fetchone():
-            return False
-    except Exception:
-        return False
     created_at = _welcome_created_at_epoch(row[0])
+    # The authoritative rule is the account creation timestamp. The legacy
+    # exclusion snapshot can accidentally contain a genuinely new account if
+    # the first status request created the snapshot after that account row was
+    # inserted. Do not let that race hide the welcome screen for new accounts.
     if created_at <= 0 or created_at < float(launch_at):
         return False
-    # If the user already had a profile snapshot before rollout, explicitly
-    # exclude them even if a legacy users.created_at value was migrated badly.
+    # A profile timestamp from before rollout is a strong signal that this is
+    # an old account whose users.created_at was rewritten by a migration.
     try:
         cur = await con.execute('SELECT first_seen_at FROM app_user_profiles WHERE user_id=?', (int(uid),))
         profile = await cur.fetchone()
@@ -11140,33 +11136,49 @@ async def _welcome_user_is_new(con, uid, launch_at):
 
 
 async def _welcome_skin_pool(con=None):
-    """Return the local fixed-price 2–10 RUB pool shared by free cases.
+    """Use exactly the same item catalogue as the promo free case.
 
-    Images are best-effort from the independent ByMykel feed; the case remains
-    available with local fallback art even if every external market is offline.
+    This keeps the welcome case aligned with the existing promo case and
+    avoids depending on a second/daily pool or LIS-SKINS.
     """
     await ensure_free_case_catalog()
     pool = []
     seen = set()
-    for case in (PROMO_FREE_CASE, DAILY_FREE_CASE):
-        for row in (case.get('items') or []):
+    for row in (PROMO_FREE_CASE.get('items') or []):
+        name = str(row[0] or '').strip()
+        price = int(row[2] or 0)
+        meta = _FREE_CASE_META.get(name) or {}
+        image = str(meta.get('image_url') or '').strip()
+        if not name or name in seen or not 200 <= price <= 1000:
+            continue
+        if not image:
+            image = '/static/assets/cases/case-farm.png'
+        seen.add(name)
+        pool.append({
+            'name': str(meta.get('display_name') or name),
+            'market_hash_name': name,
+            'image_url': image,
+            'value_cents': price
+        })
+    if not pool:
+        # PROMO_FREE_CASE is the canonical source. If it has not been
+        # populated yet, retry catalog initialization once rather than
+        # silently substituting a different case catalogue.
+        await ensure_free_case_catalog()
+        for row in (PROMO_FREE_CASE.get('items') or []):
             name = str(row[0] or '').strip()
             price = int(row[2] or 0)
             meta = _FREE_CASE_META.get(name) or {}
-            image = str(meta.get('image_url') or '').strip()
-            if not name or name in seen or not 200 <= price <= 1000:
-                continue
-            if not image:
-                image = '/static/assets/cases/case-farm.png'
-            seen.add(name)
-            pool.append({
-                'name': str(meta.get('display_name') or name),
-                'market_hash_name': name,
-                'image_url': image,
-                'value_cents': price
-            })
-    if len(pool) < 10:
-        raise HTTPException(503, 'Каталог приветственного кейса 2–10 ₽ ещё загружается. Попробуй через минуту.')
+            if name and 200 <= price <= 1000 and name not in seen:
+                seen.add(name)
+                pool.append({
+                    'name': str(meta.get('display_name') or name),
+                    'market_hash_name': name,
+                    'image_url': str(meta.get('image_url') or '/static/assets/cases/case-farm.png'),
+                    'value_cents': price
+                })
+    if not pool:
+        raise HTTPException(503, 'Каталог промо-кейса временно недоступен. Попробуй ещё раз.')
     random.shuffle(pool)
     return pool[:24]
 
