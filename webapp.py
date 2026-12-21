@@ -331,14 +331,27 @@ _FREE_CASE_SNAPSHOT_LOCK = asyncio.Lock()
 async def ensure_free_case_catalog():
     """Build fresh free-case pools from real LIS-SKINS rows and resolve artwork.
 
-    The previous implementation always took the first ten rows ordered by price
-    and relied on a later image proxy lookup. That made the catalogue look frozen
-    and left cards without artwork when a database URL was stale or empty.
+    If the one-time startup import failed transiently, retry it on demand before
+    deciding that the free-case catalogue is empty.
     """
-    global _FREE_CASE_SNAPSHOT, _FREE_CASE_META
+    global _FREE_CASE_SNAPSHOT, _FREE_CASE_META, _upgrade_population_task
     if _FREE_CASE_SNAPSHOT is not None:
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
         return
+    # Recover from a failed cold-start LIS import. The former code only waited
+    # for a task while it was running; after a transient failure it never retried.
+    try:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+            cur = await con.execute('SELECT COUNT(*) FROM upgrade_catalog WHERE price_cents BETWEEN 200 AND 1000')
+            low_count = int((await cur.fetchone())[0] or 0)
+        if low_count < 10 and (_upgrade_population_task is None or _upgrade_population_task.done()):
+            _upgrade_population_task = asyncio.create_task(populate_upgrade_catalog())
+        if _upgrade_population_task is not None and not _upgrade_population_task.done():
+            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=150)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, 'Каталог LIS-SKINS ещё загружается. Попробуй через минуту.')
+    except Exception as exc:
+        print(f'[JAKONI] free-case catalogue recovery failed: {type(exc).__name__}: {exc}')
     async with _FREE_CASE_SNAPSHOT_LOCK:
         if _FREE_CASE_SNAPSHOT is not None:
             PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
@@ -388,7 +401,12 @@ async def ensure_free_case_catalog():
                 except Exception as exc:
                     print(f'[JAKONI] free-case image resolve failed for {market_name}: {type(exc).__name__}')
                     image = ''
-            if not image or not image.startswith(('https://', 'http://', '/static/')):
+            # Use the app's canonical image proxy as a last-resort URL. It
+            # resolves the exact market hash name against the local CS2 image
+            # catalogue and avoids discarding valid priced skins at startup.
+            if not image:
+                image = '/api/skin-image?name=' + quote(market_name, safe='')
+            if not image.startswith(('https://', 'http://', '/static/', '/api/skin-image?')):
                 continue
             seen.add(market_name)
             clean.append((market_name, display, image, price))
@@ -4342,7 +4360,8 @@ async def populate_upgrade_catalog():
                 return None
             return int(round(rub * 100))
 
-        wear_re = re.compile(r'\s+\((Field-Tested|Battle-Scarred)\)$', re.I)
+        # Keep every ordinary CS2 weapon finish. The 2–10 RUB tier is
+        # especially sparse if Factory New / Minimal Wear are excluded.
         banned_re = re.compile(r'^Souvenir\s+', re.I)
         banned_prefixes = (
             'sticker |', 'graffiti |', 'music kit |', 'key |', 'patch |',
@@ -4358,9 +4377,8 @@ async def populate_upgrade_catalog():
             low = name.casefold()
             if any(low.startswith(w) for w in banned_prefixes):
                 continue
-            if not wear_re.search(name):
-                continue
-
+            # Do not restrict the import to Field-Tested/Battle-Scarred:
+            # cheap 2–10 RUB LIS items can have other wear labels too.
             # Prefer an actual average when the export/API provides one; otherwise
             # use the real current LIS-SKINS lowest ask from the grouped export.
             price_raw = None
@@ -4405,8 +4423,9 @@ async def populate_upgrade_catalog():
             raise RuntimeError(f'В LIS-SKINS найдено только {len(free_case_candidates)} скинов 2–10 ₽; для бесплатных кейсов нужно минимум 10')
         if len(ordered) < 1000:
             raise RuntimeError(f'В экспорте найдено только {len(ordered)} подходящих апгрейд-скинов; нужно 1000')
-        if len(case_only) < 20:
-            raise RuntimeError(f'В экспорте найдено только {len(case_only)} реальных скинов 2–24.99 ₽ для кейсов; нужно минимум 20')
+        # Case-only rows are useful but not a prerequisite for the main
+        # catalogue. A strict 20-row requirement previously aborted the whole
+        # transaction and left every case empty even when 2–10 RUB skins existed.
         last = len(ordered) - 1
         indexes = [round(i * last / 999) for i in range(1000)]
         selected = [ordered[i] for i in indexes]
@@ -11122,6 +11141,15 @@ async def _ensure_welcome_catalog_ready():
     """Wait for the startup LIS snapshot before rendering/opening a welcome case."""
     global _upgrade_population_task
     task = _upgrade_population_task
+    if task is None or task.done():
+        # Startup imports can fail transiently (LIS rate limit/network hiccup).
+        # Retry once on demand instead of keeping an empty catalogue forever.
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+            cur = await con.execute('SELECT COUNT(*) FROM upgrade_catalog WHERE price_cents BETWEEN 200 AND 1000')
+            low_count = int((await cur.fetchone())[0] or 0)
+        if low_count < 10:
+            _upgrade_population_task = asyncio.create_task(populate_upgrade_catalog())
+            task = _upgrade_population_task
     if task is not None and not task.done():
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=150)
