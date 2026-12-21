@@ -1382,6 +1382,7 @@ async def startup():
     print(f'[JAKONI_STORAGE] db_path={Path(DB_PATH).expanduser().resolve()} volume_mount={_VOLUME_MOUNT_PATH or "<not-set>"} skin_image_dir={SKIN_IMAGE_DIR.resolve()} skin_index={SKIN_CATALOG_INDEX_PATH.resolve()} writable={os.access(SKIN_IMAGE_DIR, os.W_OK)}')
 
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_welcome_case_schema(con)
         # WAL lets balance/profile reads continue while background catalogue,
         # crash and settlement workers write to SQLite.
         await con.execute('PRAGMA journal_mode=WAL')
@@ -10965,6 +10966,232 @@ async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized
         'image_url':image,'value_cents':value
     }}
 
+
+
+# =========================================================
+# FIRST-LOGIN WELCOME CASE — one-time, subscription-gated reward
+# =========================================================
+WELCOME_CASE_CHANNELS = (
+    ('jakonics2', 'https://t.me/jakonics2'),
+    ('jakonimoney', 'https://t.me/jakonimoney'),
+    ('jakonigifts', 'https://t.me/jakonigifts'),
+)
+
+async def ensure_welcome_case_schema(con):
+    await con.execute("""
+        CREATE TABLE IF NOT EXISTS app_welcome_case_state (
+            user_id INTEGER PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'opened',
+            item_name TEXT NOT NULL DEFAULT '',
+            item_image TEXT NOT NULL DEFAULT '',
+            value_cents INTEGER NOT NULL DEFAULT 0,
+            opened_at REAL NOT NULL,
+            claimed_at REAL NOT NULL DEFAULT 0
+        )
+    """)
+    await con.execute("""
+        CREATE TABLE IF NOT EXISTS app_feature_flags (
+            flag TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
+    # Persist the rollout boundary once. Users registered before the feature
+    # was deployed must not suddenly receive a "new user" reward.
+    await con.execute(
+        "INSERT OR IGNORE INTO app_feature_flags(flag,value) VALUES('welcome_case_launch_at',?)",
+        (str(time.time()),)
+    )
+    cur = await con.execute(
+        "SELECT value FROM app_feature_flags WHERE flag='welcome_case_launch_at'"
+    )
+    row = await cur.fetchone()
+    return float(row[0]) if row and row[0] else time.time()
+
+
+def _welcome_created_at_epoch(value):
+    if value is None:
+        return 0.0
+    try:
+        number = float(value)
+        if number > 100000000:
+            return number
+    except (TypeError, ValueError):
+        pass
+    raw = str(value).strip().replace('Z', '+00:00')
+    try:
+        parsed = dt.datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    except Exception:
+        return 0.0
+
+
+async def _welcome_user_is_new(con, uid, launch_at):
+    try:
+        cur = await con.execute("SELECT created_at FROM users WHERE user_id=?", (int(uid),))
+        row = await cur.fetchone()
+    except Exception:
+        return False
+    return bool(row and _welcome_created_at_epoch(row[0]) >= float(launch_at))
+
+
+async def _welcome_skin_pool(con):
+    cur = await con.execute("""
+        SELECT market_hash_name, display_name, image_url, price_cents
+        FROM upgrade_catalog
+        WHERE price_cents BETWEEN 200 AND 1000
+          AND market_hash_name LIKE '% | %'
+          AND market_hash_name NOT LIKE 'DOTA2::%'
+          AND market_hash_name NOT LIKE 'Sticker |%'
+          AND market_hash_name NOT LIKE 'Graffiti |%'
+          AND market_hash_name NOT LIKE 'Patch |%'
+          AND market_hash_name NOT LIKE 'Souvenir%'
+        ORDER BY RANDOM()
+        LIMIT 24
+    """)
+    rows = await cur.fetchall()
+    pool = []
+    seen = set()
+    for name, display, image, price in rows:
+        name = str(name or '').strip()
+        image = str(image or '').strip()
+        if not name or name in seen or not image:
+            continue
+        seen.add(name)
+        pool.append({
+            'name': str(display or name),
+            'market_hash_name': name,
+            'image_url': image,
+            'value_cents': int(price or 0)
+        })
+    return pool
+
+
+async def _welcome_subscription_state(uid):
+    missing = []
+    for channel, url in WELCOME_CASE_CHANNELS:
+        # verify_task_subscription reads the channel from tuple position 5.
+        ok = await verify_task_subscription((None, None, None, None, None, channel), int(uid))
+        if not ok:
+            missing.append({'channel': channel, 'url': url})
+    return missing
+
+
+@app.get('/api/welcome-case/status')
+async def welcome_case_status(user=Depends(authorized_user)):
+    uid = int(user['id'])
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        launch_at = await ensure_welcome_case_schema(con)
+        await con.commit()
+        is_new = await _welcome_user_is_new(con, uid, launch_at)
+        if not is_new:
+            return {'eligible': False, 'status': 'not_new'}
+        cur = await con.execute(
+            "SELECT status,item_name,item_image,value_cents FROM app_welcome_case_state WHERE user_id=?",
+            (uid,)
+        )
+        state = await cur.fetchone()
+        pool = await _welcome_skin_pool(con)
+    if state and state[0] == 'claimed':
+        return {'eligible': False, 'status': 'claimed'}
+    return {
+        'eligible': True,
+        'status': state[0] if state else 'ready',
+        'item': ({
+            'name': state[1], 'image_url': state[2], 'value_cents': int(state[3] or 0)
+        } if state and state[0] == 'opened' else None),
+        'items': [{
+            'name': x['name'], 'image_url': x['image_url'], 'value_cents': x['value_cents']
+        } for x in pool[:18]],
+        'channels': [{'channel': c, 'url': u} for c, u in WELCOME_CASE_CHANNELS]
+    }
+
+
+@app.post('/api/welcome-case/open')
+async def welcome_case_open(user=Depends(authorized_user)):
+    uid = int(user['id'])
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        launch_at = await ensure_welcome_case_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        if not await _welcome_user_is_new(con, uid, launch_at):
+            await con.rollback()
+            raise HTTPException(403, 'Приветственный кейс доступен только новым пользователям')
+        cur = await con.execute(
+            "SELECT status,item_name,item_image,value_cents FROM app_welcome_case_state WHERE user_id=?",
+            (uid,)
+        )
+        old = await cur.fetchone()
+        if old:
+            await con.commit()
+            return {'ok': True, 'status': old[0], 'item': {
+                'name': old[1], 'image_url': old[2], 'value_cents': int(old[3] or 0)
+            }}
+        pool = await _welcome_skin_pool(con)
+        if not pool:
+            await con.rollback()
+            raise HTTPException(503, 'Каталог приветственного кейса временно недоступен')
+        item = random.choice(pool)
+        now = time.time()
+        await con.execute("""
+            INSERT INTO app_welcome_case_state(
+                user_id,status,item_name,item_image,value_cents,opened_at
+            ) VALUES(?,'opened',?,?,?,?)
+        """, (uid, item['name'], item['image_url'], item['value_cents'], now))
+        await con.commit()
+    return {'ok': True, 'status': 'opened', 'item': {
+        'name': item['name'], 'image_url': item['image_url'],
+        'value_cents': item['value_cents']
+    }}
+
+
+@app.post('/api/welcome-case/check')
+async def welcome_case_check(user=Depends(authorized_user)):
+    missing = await _welcome_subscription_state(int(user['id']))
+    return {'ok': not missing, 'missing': missing}
+
+
+@app.post('/api/welcome-case/claim')
+async def welcome_case_claim(user=Depends(authorized_user)):
+    uid = int(user['id'])
+    missing = await _welcome_subscription_state(uid)
+    if missing:
+        return {'ok': False, 'missing': missing, 'message': 'Подпишись на все три канала и нажми «Проверить подписку» ещё раз.'}
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_welcome_case_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        cur = await con.execute(
+            "SELECT status,item_name,item_image,value_cents FROM app_welcome_case_state WHERE user_id=?",
+            (uid,)
+        )
+        row = await cur.fetchone()
+        if not row:
+            await con.rollback()
+            raise HTTPException(409, 'Сначала открой приветственный кейс')
+        if row[0] == 'claimed':
+            await con.commit()
+            return {'ok': True, 'already_claimed': True}
+        if row[0] != 'opened':
+            await con.rollback()
+            raise HTTPException(409, 'Приветственный кейс недоступен')
+        now = time.time()
+        cur = await con.execute("""
+            UPDATE app_welcome_case_state SET status='claimed',claimed_at=?
+            WHERE user_id=? AND status='opened'
+        """, (now, uid))
+        if cur.rowcount != 1:
+            await con.rollback()
+            raise HTTPException(409, 'Награда уже получена')
+        await con.execute("""
+            INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source)
+            VALUES(?,?,?,?, 'available','welcome_case')
+        """, (uid, row[1], row[2], int(row[3] or 0)))
+        await con.commit()
+    return {'ok': True, 'item': {
+        'name': row[1], 'image_url': row[2], 'value_cents': int(row[3] or 0)
+    }}
 
 @app.post('/api/features/free-case/claim')
 async def claim_extra_free_case(user=Depends(authorized_user)):
