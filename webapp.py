@@ -1382,12 +1382,17 @@ async def startup():
     print(f'[JAKONI_STORAGE] db_path={Path(DB_PATH).expanduser().resolve()} volume_mount={_VOLUME_MOUNT_PATH or "<not-set>"} skin_image_dir={SKIN_IMAGE_DIR.resolve()} skin_index={SKIN_CATALOG_INDEX_PATH.resolve()} writable={os.access(SKIN_IMAGE_DIR, os.W_OK)}')
 
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        await ensure_welcome_case_schema(con)
-        # WAL lets balance/profile reads continue while background catalogue,
-        # crash and settlement workers write to SQLite.
+        # Connection-level SQLite settings MUST be applied before any schema
+        # helper performs INSERT/DDL work. ensure_welcome_case_schema() writes
+        # the rollout flag and therefore opens an implicit transaction;
+        # changing synchronous afterwards raises:
+        # 'Safety level may not be changed inside a transaction'.
+        # Set WAL/synchronous first so startup remains safe on existing DBs.
         await con.execute('PRAGMA journal_mode=WAL')
         await con.execute('PRAGMA synchronous=NORMAL')
         await con.execute('PRAGMA busy_timeout=5000')
+
+        await ensure_welcome_case_schema(con)
 
         # Не удаляем game_sessions при перезапуске: прогресс игроков должен сохраняться.
 
