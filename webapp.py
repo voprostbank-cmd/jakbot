@@ -255,8 +255,8 @@ PROMO_FREE_CASE = {'id': 'promo_free',
  'name': 'БЕСПЛАТНЫЙ ПРОМО-КЕЙС',
  'emoji': '🎁',
  'price': 0,
- 'lo': 1000,
- 'hi': 1800,
+ 'lo': 200,
+ 'hi': 1000,
  'color': '#b12cff',
  'case_market_name': 'Operation Broken Fang Case',
  'items': []}
@@ -266,8 +266,8 @@ DAILY_FREE_CASE = {'id': 'daily_free',
  'name': 'ЕЖЕДНЕВНЫЙ БЕСПЛАТНЫЙ КЕЙС',
  'emoji': '🎉',
  'price': 0,
- 'lo': 1000,
- 'hi': 1800,
+ 'lo': 200,
+ 'hi': 1000,
  'color': '#35d6a2',
  'case_market_name': 'Snakebite Case',
  'items': []}
@@ -347,7 +347,7 @@ async def ensure_free_case_catalog():
             cur = await con.execute("""
                 SELECT market_hash_name, display_name, image_url, price_cents
                 FROM upgrade_catalog
-                WHERE price_cents BETWEEN 1000 AND 1800
+                WHERE price_cents BETWEEN 200 AND 1000
                   AND market_hash_name LIKE '% | %'
                   AND market_hash_name NOT LIKE 'DOTA2::%'
                   AND market_hash_name NOT LIKE 'Sticker |%'
@@ -370,7 +370,7 @@ async def ensure_free_case_catalog():
             if not market_name or market_name in seen:
                 continue
             price = int(row[3] or 0)
-            if not 1000 <= price <= 1800:
+            if not 200 <= price <= 1000:
                 continue
             display = str(row[1] or market_name).strip()
             display = wear_suffix.sub('', display)
@@ -396,7 +396,7 @@ async def ensure_free_case_catalog():
                 break
 
         if len(clean) < 10:
-            raise HTTPException(503, 'В LIS-SKINS каталоге не найдено 10 скинов 10–18 кристаллов с рабочими изображениями')
+            raise HTTPException(503, 'В LIS-SKINS каталоге не найдено 10 скинов 2–10 ₽ с рабочими изображениями')
 
         def make_items(pool):
             return [(name, 'Skin', price, price) for name, _display, _image, price in pool]
@@ -408,7 +408,7 @@ async def ensure_free_case_catalog():
         _FREE_CASE_META = meta
         _FREE_CASE_SNAPSHOT = (make_items(promo_rows), make_items(daily_rows))
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
-        print(f'[JAKONI] Free-case catalogue refreshed: {len(clean)} unique skins with resolved images (10–18 crystals).')
+        print(f'[JAKONI] Free-case catalogue refreshed: {len(clean)} unique skins with resolved images (2–10 rubles).')
 
 
 def case_item_weights(case):
@@ -3637,14 +3637,14 @@ async def cases(user=Depends(authorized_user)):
     except HTTPException as exc:
         free_catalog_ready = False
         print(f'[JAKONI] Free case catalogue is not ready yet: {exc.detail}')
-        # Keep free-case values inside the requested 10–18 crystal range even when the
+        # Keep free-case values inside the requested 2–10 ruble range even when the
         # external catalogue is temporarily unavailable.
         for free_case in (PROMO_FREE_CASE, DAILY_FREE_CASE):
             safe_items = []
             for item in free_case.get('items', []):
                 name, category = item[0], item[1]
-                low = max(1000, min(1800, int(item[2])))
-                high = max(1000, min(1800, int(item[3])))
+                low = max(200, min(1000, int(item[2])))
+                high = max(200, min(1000, int(item[3])))
                 safe_items.append((name, category, low, max(low, high)))
             free_case['items'] = safe_items
     # The storefront uses real CS case artwork from Steam's public market pages.
@@ -11206,7 +11206,7 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
         cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); old=await cur.fetchone()
         if old and now-float(old[0])<86400:
             await con.rollback(); raise HTTPException(429,'Бесплатный кейс ещё на перезарядке')
-        # Use the same 10–18 crystal pool as the visible daily free case.
+        # Use the same 2–10 ruble pool as the visible daily free case.
         # The pool contains ten distinct CS2 skins; one is awarded per claim.
         await ensure_free_case_catalog()
         free_pool = DAILY_FREE_CASE.get('items') or []
@@ -11217,7 +11217,7 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
         market_name = str(chosen[0])
         cur = await con.execute('''
             SELECT market_hash_name, display_name, image_url, price_cents
-            FROM upgrade_catalog WHERE market_hash_name=? AND price_cents BETWEEN 1000 AND 1800
+            FROM upgrade_catalog WHERE market_hash_name=? AND price_cents BETWEEN 200 AND 1000
             LIMIT 1
         ''', (market_name,))
         item = await cur.fetchone()
