@@ -322,112 +322,86 @@ WITHDRAW_DAILY_LIMIT = 3
 
 
 
-# Stable free-case snapshots: populated once from the real CS2 upgrade catalogue.
+# Stable free-case snapshots are intentionally independent from LIS-SKINS.
+# Their economy values are fixed by JAKONI (2–10 RUB); artwork is resolved
+# asynchronously from the public ByMykel CS2 feed and falls back to local case art.
 _FREE_CASE_SNAPSHOT = None
 _FREE_CASE_META = {}
 _FREE_CASE_SNAPSHOT_LOCK = asyncio.Lock()
-# Farm-case rare drop schedule is persisted per user in SQLite (not process memory).
+_FREE_CASE_ART_TASK = None
+_FREE_CASE_CANDIDATES = (
+    ('Glock-18 | Off World (Field-Tested)', 200),
+    ('MP9 | Modest Threat (Field-Tested)', 250),
+    ('P250 | Sand Dune (Minimal Wear)', 300),
+    ('Nova | Sand Dune (Minimal Wear)', 350),
+    ('MAC-10 | Calf Skin (Field-Tested)', 400),
+    ('UMP-45 | Briefing (Field-Tested)', 450),
+    ('SG 553 | Aloha (Field-Tested)', 500),
+    ('MP7 | Cirrus (Field-Tested)', 550),
+    ('Five-SeveN | Scumbria (Field-Tested)', 600),
+    ('PP-Bizon | Night Riot (Field-Tested)', 650),
+    ('P2000 | Oceanic (Field-Tested)', 700),
+    ('Galil AR | Black Sand (Field-Tested)', 750),
+    ('AUG | Amber Slipstream (Field-Tested)', 800),
+    ('FAMAS | Crypsis (Field-Tested)', 850),
+    ('P90 | Grim (Field-Tested)', 900),
+    ('M4A4 | Magnesium (Field-Tested)', 920),
+    ('AK-47 | Safari Mesh (Field-Tested)', 940),
+    ('Desert Eagle | Bronze Deco (Field-Tested)', 960),
+    ('AWP | Pit Viper (Field-Tested)', 980),
+    ('M4A1-S | Boreal Forest (Field-Tested)', 1000),
+)
+
+async def _refresh_free_case_artwork():
+    """Refresh artwork only; never gate case availability on an external feed."""
+    global _FREE_CASE_META
+    try:
+        images = await load_image_catalog()
+        updated = dict(_FREE_CASE_META)
+        for market_name, meta in list(updated.items()):
+            image = images.get(normalize_skin_image_name(market_name), '')
+            if image:
+                updated[market_name] = {**meta, 'image_url': image}
+        _FREE_CASE_META = updated
+        PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
+        print(f'[JAKONI_FREE_CASE_ART] resolved={sum(1 for x in updated.values() if x.get("image_url"))}/{len(updated)} source=ByMykel')
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f'[JAKONI_FREE_CASE_ART] fallback_active error={type(exc).__name__}: {exc}')
 
 async def ensure_free_case_catalog():
-    """Build fresh free-case pools from real LIS-SKINS rows and resolve artwork.
-
-    If the one-time startup import failed transiently, retry it on demand before
-    deciding that the free-case catalogue is empty.
-    """
-    global _FREE_CASE_SNAPSHOT, _FREE_CASE_META, _upgrade_population_task
+    """Create a deterministic local 2–10 RUB pool without any LIS-SKINS dependency."""
+    global _FREE_CASE_SNAPSHOT, _FREE_CASE_META, _FREE_CASE_ART_TASK
     if _FREE_CASE_SNAPSHOT is not None:
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
         return
-    # Recover from a failed cold-start LIS import. The former code only waited
-    # for a task while it was running; after a transient failure it never retried.
-    try:
-        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-            cur = await con.execute('SELECT COUNT(*) FROM upgrade_catalog WHERE price_cents BETWEEN 200 AND 1000')
-            low_count = int((await cur.fetchone())[0] or 0)
-        if low_count < 10 and (_upgrade_population_task is None or _upgrade_population_task.done()):
-            _upgrade_population_task = asyncio.create_task(populate_upgrade_catalog())
-        if _upgrade_population_task is not None and not _upgrade_population_task.done():
-            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=150)
-    except asyncio.TimeoutError:
-        raise HTTPException(503, 'Каталог LIS-SKINS ещё загружается. Попробуй через минуту.')
-    except Exception as exc:
-        print(f'[JAKONI] free-case catalogue recovery failed: {type(exc).__name__}: {exc}')
     async with _FREE_CASE_SNAPSHOT_LOCK:
         if _FREE_CASE_SNAPSHOT is not None:
             PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
             return
-
-        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-            cur = await con.execute("""
-                SELECT market_hash_name, display_name, image_url, price_cents
-                FROM upgrade_catalog
-                WHERE price_cents BETWEEN 200 AND 1000
-                  AND market_hash_name LIKE '% | %'
-                  AND market_hash_name NOT LIKE 'DOTA2::%'
-                  AND market_hash_name NOT LIKE 'Sticker |%'
-                  AND market_hash_name NOT LIKE 'Graffiti |%'
-                  AND market_hash_name NOT LIKE 'Patch |%'
-                  AND market_hash_name NOT LIKE 'StatTrak%'
-                  AND market_hash_name NOT LIKE 'Souvenir%'
-                ORDER BY RANDOM()
-            """)
-            rows = await cur.fetchall()
-
+        fallback_image = '/static/assets/cases/case-farm.png'
         clean = []
-        seen = set()
         meta = {}
-        wear_suffix = re.compile(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', re.I)
-        # Resolve only as many rows as needed. Successful images are cached under
-        # /static/skins, so normal page loads never repeat external requests.
-        for row in rows:
-            market_name = str(row[0] or '').strip()
-            if not market_name or market_name in seen:
-                continue
-            price = int(row[3] or 0)
-            if not 200 <= price <= 1000:
-                continue
-            display = str(row[1] or market_name).strip()
-            display = wear_suffix.sub('', display)
-            image = str(row[2] or '').strip()
-            if image.startswith('/static/'):
-                local_path = WEB_DIR / image.removeprefix('/static/')
-                if not local_path.is_file() or local_path.stat().st_size <= 256:
-                    image = ''
-            if image.startswith(('https://', 'http://')):
-                image = await cache_skin_image(image, market_name) or image
-            if not image:
-                try:
-                    image = await get_catalog_image(market_name)
-                except Exception as exc:
-                    print(f'[JAKONI] free-case image resolve failed for {market_name}: {type(exc).__name__}')
-                    image = ''
-            # Use the app's canonical image proxy as a last-resort URL. It
-            # resolves the exact market hash name against the local CS2 image
-            # catalogue and avoids discarding valid priced skins at startup.
-            if not image:
-                image = '/api/skin-image?name=' + quote(market_name, safe='')
-            if not image.startswith(('https://', 'http://', '/static/', '/api/skin-image?')):
-                continue
-            seen.add(market_name)
-            clean.append((market_name, display, image, price))
-            meta[market_name] = {'display_name': display, 'image_url': image, 'price_cents': price}
-            if len(clean) >= 20:
-                break
-
-        if len(clean) < 10:
-            raise HTTPException(503, 'В LIS-SKINS каталоге не найдено 10 скинов 2–10 ₽ с рабочими изображениями')
-
+        for market_name, price in _FREE_CASE_CANDIDATES:
+            display = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', market_name, flags=re.IGNORECASE)
+            clean.append((market_name, display, fallback_image, int(price)))
+            meta[market_name] = {
+                'display_name': display,
+                'image_url': fallback_image,
+                'price_cents': int(price),
+            }
         def make_items(pool):
             return [(name, 'Skin', price, price) for name, _display, _image, price in pool]
-
-        # Prefer separate sets for the two free cases; if the catalogue only has
-        # ten usable records, both cases safely share the same verified pool.
-        daily_rows = clean[:10]
-        promo_rows = clean[10:20] if len(clean) >= 20 else clean[:10]
+        promo_rows = clean[:10]
+        daily_rows = clean[10:20]
         _FREE_CASE_META = meta
         _FREE_CASE_SNAPSHOT = (make_items(promo_rows), make_items(daily_rows))
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
-        print(f'[JAKONI] Free-case catalogue refreshed: {len(clean)} unique skins with resolved images (2–10 rubles).')
+        # Artwork is best-effort and happens after the catalogue is already usable.
+        if _FREE_CASE_ART_TASK is None or _FREE_CASE_ART_TASK.done():
+            _FREE_CASE_ART_TASK = asyncio.create_task(_refresh_free_case_artwork())
+        print(f'[JAKONI] Free-case local catalogue ready: {len(clean)} fixed skins (2–10 RUB), LIS-SKINS independent')
 
 
 def case_item_weights(case):
@@ -3642,16 +3616,12 @@ async def skin_image_proxy(name: str):
 @app.get('/api/cases')
 async def cases(user=Depends(authorized_user)):
     await load_custom_cases()
-    if _upgrade_population_task is not None and not _upgrade_population_task.done():
-        # Free-case catalogue depends on the new 2–10 RUB snapshot. Wait for the
-        # one-time LIS import instead of rendering an empty case on cold start.
-        try:
-            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=150)
-        except asyncio.TimeoutError:
-            raise HTTPException(503, 'Каталог скинов загружается. Обнови страницу через минуту.')
-    await ensure_paid_case_catalog()
-    # Never silently show an empty free case: return a clear retryable error until
-    # ten real, priced CS2 skins with verified artwork have been resolved.
+    # Free cases must not depend on LIS-SKINS import. Paid-case enrichment is
+    # best-effort and must not hide the storefront when the market is offline.
+    try:
+        await ensure_paid_case_catalog()
+    except Exception as exc:
+        print(f'[JAKONI_CASES] paid catalogue enrichment skipped: {type(exc).__name__}: {exc}')
     await ensure_free_case_catalog()
     # The storefront uses real CS case artwork from Steam's public market pages.
     # Cache the resolved CDN URLs so opening the home page does not hit Steam on every refresh.
@@ -3744,10 +3714,11 @@ async def case_detail(
             'market_hash_name': exact_hash,
             'display_name': display_name,
             # All case items use the same exact-name resolver as upgrades/inventory.
-            'image_url': '/api/skin-image?name=' + quote(exact_hash, safe=''),
-            'price_cents': fallback_value(item),
-            'price_text': 'LIS-SKINS fixed RUB v13',
-            'price_source': 'lis_skins_fixed_rub'
+            'image_url': (str((_FREE_CASE_META.get(name) or {}).get('image_url') or '/static/assets/cases/case-farm.png')
+                          if case['id'] in ('promo_free', 'daily_free') else '/api/skin-image?name=' + quote(exact_hash, safe='')),
+            'price_cents': int(item[2]) if case['id'] in ('promo_free', 'daily_free') else fallback_value(item),
+            'price_text': 'JAKONI fixed 2–10 RUB' if case['id'] in ('promo_free', 'daily_free') else 'Фиксированная награда кейса',
+            'price_source': 'jakoni_local_free_pool' if case['id'] in ('promo_free', 'daily_free') else 'case_snapshot'
         })
 
     chances = case_item_chances(case)
@@ -3844,11 +3815,16 @@ async def open_case(
             drop = pick_item(case)
         hash_name = market_hash_name(drop['name'], drop['kind'])
         value = int(drop['value'])
-        price_source = 'lis_skins_case_snapshot'
-        price_text = 'Фиксированная награда кейса'
-        image = await get_catalog_image(hash_name)
-        if not image:
-            image = '/api/skin-image?name=' + quote(hash_name, safe='')
+        is_local_free = cid in ('promo_free', 'daily_free')
+        price_source = 'jakoni_local_free_pool' if is_local_free else 'case_snapshot'
+        price_text = 'JAKONI fixed 2–10 RUB' if is_local_free else 'Фиксированная награда кейса'
+        if is_local_free:
+            free_meta = _FREE_CASE_META.get(str(drop['name'])) or {}
+            image = str(free_meta.get('image_url') or '/static/assets/cases/case-farm.png')
+        else:
+            image = await get_catalog_image(hash_name)
+            if not image:
+                image = '/api/skin-image?name=' + quote(hash_name, safe='')
         drops.append({
             'name': drop['name'], 'kind': drop['kind'], 'market_hash_name': hash_name,
             'value_cents': value, 'image_url': image,
@@ -11065,6 +11041,30 @@ async def ensure_welcome_case_schema(con):
             value TEXT NOT NULL
         )
     """)
+    await con.execute("""
+        CREATE TABLE IF NOT EXISTS app_welcome_case_excluded_users (
+            user_id INTEGER PRIMARY KEY,
+            excluded_at REAL NOT NULL
+        )
+    """)
+    # One-time snapshot of every account that already existed when this fix
+    # first starts. This protects legacy accounts even if their created_at
+    # value was migrated/rewritten after the earlier welcome-case rollout.
+    cur = await con.execute(
+        "SELECT value FROM app_feature_flags WHERE flag='welcome_case_existing_users_snapshotted'"
+    )
+    snapshot_flag = await cur.fetchone()
+    if not snapshot_flag:
+        snapshot_now = time.time()
+        await con.execute(
+            "INSERT OR IGNORE INTO app_welcome_case_excluded_users(user_id,excluded_at) "
+            "SELECT user_id,? FROM users",
+            (snapshot_now,)
+        )
+        await con.execute(
+            "INSERT OR REPLACE INTO app_feature_flags(flag,value) VALUES('welcome_case_existing_users_snapshotted',?)",
+            (str(snapshot_now),)
+        )
     # Persist the rollout boundary once. Users registered before the feature
     # was deployed must not suddenly receive a "new user" reward.
     await con.execute(
@@ -11083,6 +11083,10 @@ def _welcome_created_at_epoch(value):
         return 0.0
     try:
         number = float(value)
+        # Some legacy registrations stored Unix milliseconds. Without this
+        # normalization every old account would look newer than the rollout.
+        if number > 100000000000:
+            number /= 1000.0
         if number > 100000000:
             return number
     except (TypeError, ValueError):
@@ -11098,20 +11102,48 @@ def _welcome_created_at_epoch(value):
 
 
 async def _welcome_user_is_new(con, uid, launch_at):
+    """Only accounts created after the one-time rollout boundary qualify.
+
+    Never infer eligibility from the first Mini App visit: that would expose the
+    welcome overlay to old bot users who simply open the app after deployment.
+    """
     try:
         cur = await con.execute("SELECT created_at FROM users WHERE user_id=?", (int(uid),))
         row = await cur.fetchone()
+    except Exception as exc:
+        print(f'[JAKONI_WELCOME] cannot read account creation date uid={uid}: {type(exc).__name__}')
+        return False
+    if not row:
+        return False
+    try:
+        cur = await con.execute(
+            'SELECT 1 FROM app_welcome_case_excluded_users WHERE user_id=?', (int(uid),)
+        )
+        if await cur.fetchone():
+            return False
     except Exception:
         return False
-    return bool(row and _welcome_created_at_epoch(row[0]) >= float(launch_at))
+    created_at = _welcome_created_at_epoch(row[0])
+    if created_at <= 0 or created_at < float(launch_at):
+        return False
+    # If the user already had a profile snapshot before rollout, explicitly
+    # exclude them even if a legacy users.created_at value was migrated badly.
+    try:
+        cur = await con.execute('SELECT first_seen_at FROM app_user_profiles WHERE user_id=?', (int(uid),))
+        profile = await cur.fetchone()
+        profile_seen = _welcome_created_at_epoch(profile[0]) if profile else 0.0
+        if profile_seen > 0 and profile_seen < float(launch_at):
+            return False
+    except Exception:
+        pass
+    return True
 
 
 async def _welcome_skin_pool(con=None):
-    """Return the same real, image-verified 2–10 RUB pool used by free cases.
+    """Return the local fixed-price 2–10 RUB pool shared by free cases.
 
-    Do not read raw upgrade_catalog.image_url here: LIS-SKINS often omits artwork
-    in its price export. ensure_free_case_catalog resolves each image against the
-    local CS2 image catalogue and caches it before the welcome screen is rendered.
+    Images are best-effort from the independent ByMykel feed; the case remains
+    available with local fallback art even if every external market is offline.
     """
     await ensure_free_case_catalog()
     pool = []
@@ -11122,8 +11154,10 @@ async def _welcome_skin_pool(con=None):
             price = int(row[2] or 0)
             meta = _FREE_CASE_META.get(name) or {}
             image = str(meta.get('image_url') or '').strip()
-            if not name or name in seen or not image or not 200 <= price <= 1000:
+            if not name or name in seen or not 200 <= price <= 1000:
                 continue
+            if not image:
+                image = '/static/assets/cases/case-farm.png'
             seen.add(name)
             pool.append({
                 'name': str(meta.get('display_name') or name),
@@ -11138,23 +11172,7 @@ async def _welcome_skin_pool(con=None):
 
 
 async def _ensure_welcome_catalog_ready():
-    """Wait for the startup LIS snapshot before rendering/opening a welcome case."""
-    global _upgrade_population_task
-    task = _upgrade_population_task
-    if task is None or task.done():
-        # Startup imports can fail transiently (LIS rate limit/network hiccup).
-        # Retry once on demand instead of keeping an empty catalogue forever.
-        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-            cur = await con.execute('SELECT COUNT(*) FROM upgrade_catalog WHERE price_cents BETWEEN 200 AND 1000')
-            low_count = int((await cur.fetchone())[0] or 0)
-        if low_count < 10:
-            _upgrade_population_task = asyncio.create_task(populate_upgrade_catalog())
-            task = _upgrade_population_task
-    if task is not None and not task.done():
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=150)
-        except asyncio.TimeoutError:
-            raise HTTPException(503, 'Каталог скинов ещё загружается. Попробуй через минуту.')
+    """Prepare the local welcome pool; never wait for LIS-SKINS."""
     await ensure_free_case_catalog()
 
 
@@ -11302,20 +11320,15 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
             raise HTTPException(503, 'Каталог бесплатного кейса временно недоступен')
         chosen = random.choice(free_pool)
         market_name = str(chosen[0])
-        cur = await con.execute('''
-            SELECT market_hash_name, display_name, image_url, price_cents
-            FROM upgrade_catalog WHERE market_hash_name=? AND price_cents BETWEEN 200 AND 1000
-            LIMIT 1
-        ''', (market_name,))
-        item = await cur.fetchone()
-        if not item:
-            await con.rollback()
-            raise HTTPException(503, 'Предмет бесплатного кейса больше недоступен в каталоге')
-        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ''),int(item[3]),'available','free_case'))
+        meta = _FREE_CASE_META.get(market_name) or {}
+        display_name = str(meta.get('display_name') or market_name)
+        image_url = str(meta.get('image_url') or '/static/assets/cases/case-farm.png')
+        value_cents = int(chosen[2])
+        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,market_name,image_url,value_cents,'available','free_case'))
         item_id=cur.lastrowid
         await con.execute('INSERT INTO app_free_case_claims(user_id,claimed_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET claimed_at=excluded.claimed_at',(uid,now))
         await con.commit()
-    return {'ok':True,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ''),'value_cents':int(item[3])}}
+    return {'ok':True,'item':{'id':item_id,'name':display_name,'image_url':image_url,'value_cents':value_cents}}
 
 
 @app.get('/api/features/safe')
