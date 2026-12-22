@@ -7013,7 +7013,7 @@ async def claim_task(task_id: int, user=Depends(authorized_user)):
     return {'ok': True, 'reward_cents': reward}
 
 
-DAILY_BONUS_REWARDS_CENTS = [500, 1200, 2000, 2700, 3500, 4200, 5000]
+DAILY_BONUS_REWARDS_CENTS = [500, 1000, 1500, 2000, 2500, 3500, 5000]
 
 def _jakoni_bonus_date():
     # Fixed Moscow business day, independent of Railway host timezone.
@@ -7030,8 +7030,12 @@ async def daily_bonus_status(user=Depends(authorized_user)):
     if claimed: day=max(1,min(7,last_day))
     elif last_date==yesterday: day=(last_day%7)+1 if last_day else 1
     else: day=1
+    now=time.time()
+    next_msk_midnight=(int((now+3*3600)//86400)+1)*86400-3*3600
+    seconds_until_reset=max(0,int(next_msk_midnight-now))
     return {'ok':True,'day':day,'claimed_today':claimed,'reward_cents':DAILY_BONUS_REWARDS_CENTS[day-1],
-            'rewards_cents':DAILY_BONUS_REWARDS_CENTS,'last_day':last_day,'last_claim_date':last_date}
+            'rewards_cents':DAILY_BONUS_REWARDS_CENTS,'last_day':last_day,'last_claim_date':last_date,
+            'seconds_until_reset':seconds_until_reset}
 
 @app.post('/api/tasks/daily-bonus/claim')
 async def claim_daily_bonus(user=Depends(authorized_user)):
@@ -7055,7 +7059,9 @@ async def claim_daily_bonus(user=Depends(authorized_user)):
         await con.execute('''INSERT OR IGNORE INTO app_referral_activations(referred_user_id,referrer_id,activated_at)
             SELECT user_id,referrer_id,? FROM users WHERE user_id=? AND referrer_id IS NOT NULL AND referrer_id<>0''',(now,uid))
         await con.commit()
-    return {'ok':True,'day':day,'reward_cents':reward,'claimed_today':True}
+    next_msk_midnight=(int((now+3*3600)//86400)+1)*86400-3*3600
+    return {'ok':True,'day':day,'reward_cents':reward,'claimed_today':True,
+            'seconds_until_reset':max(0,int(next_msk_midnight-now))}
 
 
 @app.get('/api/tasks/referrals-10')
@@ -7542,6 +7548,7 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
     uid = int(user['id'])
     try:
         async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+            await ensure_task_schema(con)
             await touch_app_user_profile(con, user)
             cur = await con.execute('SELECT 1 FROM race_participants WHERE user_id=?', (uid,))
             joined = bool(await cur.fetchone())
@@ -7574,7 +7581,8 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
                 FROM race_participants rp
                 JOIN users u ON u.user_id=rp.user_id
                 LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
-                LEFT JOIN users r ON r.referrer_id=rp.user_id {date_filter}
+                LEFT JOIN app_referral_activations a ON a.referrer_id=rp.user_id
+                LEFT JOIN users r ON r.user_id=a.referred_user_id {date_filter}
                 GROUP BY rp.user_id,p.display_name,p.username,p.photo_url,rp.extra_referrals,rp.extra_points
                 ORDER BY (refs+COALESCE(rp.extra_referrals,0)) DESC,
                          (refs*100+COALESCE(rp.extra_referrals,0)*100+COALESCE(rp.extra_points,0)) DESC,
@@ -10476,7 +10484,8 @@ async def finalize_expired_referral_race(con, now=None):
         FROM race_participants rp
         JOIN users u ON u.user_id=rp.user_id
         LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
-        LEFT JOIN users r ON r.referrer_id=rp.user_id
+        LEFT JOIN app_referral_activations a ON a.referrer_id=rp.user_id
+        LEFT JOIN users r ON r.user_id=a.referred_user_id
           AND (CASE WHEN CAST(r.created_at AS REAL) > 1000000000 THEN datetime(CAST(r.created_at AS REAL), 'unixepoch') ELSE datetime(r.created_at) END) >= datetime(?, 'unixepoch')
           AND (CASE WHEN CAST(r.created_at AS REAL) > 1000000000 THEN datetime(CAST(r.created_at AS REAL), 'unixepoch') ELSE datetime(r.created_at) END) <= datetime(?, 'unixepoch')
         GROUP BY rp.user_id,p.display_name,p.username,rp.extra_referrals,rp.extra_points
@@ -10503,6 +10512,7 @@ async def bot_market_worker():
         try:
             async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 await ensure_feature_schema(con)
+                await ensure_task_schema(con)
                 await ensure_race_completion_schema(con)
                 await con.commit()
                 await con.execute('BEGIN IMMEDIATE')
