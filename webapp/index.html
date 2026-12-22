@@ -1531,6 +1531,14 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 #page-race .race-row strong{min-width:0!important;max-width:94px!important;}
 @media(max-width:390px){#page-race .race-row{grid-template-columns:27px 32px minmax(0,1fr) minmax(0,82px)!important;gap:6px!important}#page-race .race-podium-card .race-avatar{width:34px!important;height:34px!important}}
 </style>
+
+<style>
+.daily-bonus-card{position:relative;overflow:hidden;margin:13px 0 17px;padding:15px;border:1px solid rgba(164,91,255,.62);border-radius:22px;background:radial-gradient(ellipse at 100% 0%,rgba(145,55,255,.27),transparent 48%),linear-gradient(145deg,#21143b 0%,#11101f 62%,#17102b 100%);box-shadow:0 12px 30px #0006,inset 0 1px 0 #ffffff12}
+.daily-bonus-card:before{content:"";position:absolute;inset:auto -35px -75px auto;width:190px;height:190px;border-radius:50%;background:#922cff22;filter:blur(28px);pointer-events:none}
+.daily-bonus-head{position:relative;display:flex;align-items:center;gap:11px;margin-bottom:14px}.daily-bonus-icon{width:43px;height:43px;display:grid;place-items:center;flex:0 0 43px;border-radius:14px;background:linear-gradient(145deg,#a94cff,#5d1ac7);box-shadow:0 0 22px #9a42ff66;color:#fff;font-size:25px}.daily-bonus-title{min-width:0;flex:1}.daily-bonus-title>span{font-size:8px;font-weight:900;letter-spacing:.15em;color:#c58dff}.daily-bonus-title h3{margin:3px 0 3px;color:#fff;font-size:15px;font-weight:1000;letter-spacing:.02em}.daily-bonus-title p{margin:0;color:#b9a8d1;font-size:9px;line-height:1.35}.daily-bonus-total{font-size:21px;font-weight:1000;color:#f2d6ff;text-shadow:0 0 14px #b15cff88;white-space:nowrap}.daily-bonus-currency{display:inline-block;width:17px;height:17px;object-fit:contain;vertical-align:-3px;filter:drop-shadow(0 0 5px #b15cff88)}.daily-bonus-total .daily-bonus-currency{width:20px;height:20px}.daily-bonus-days{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.daily-bonus-day{min-width:0;min-height:67px;padding:8px 3px;border:1px solid #ffffff17;border-radius:12px;background:linear-gradient(145deg,#211a32,#171323);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}.daily-bonus-day span{font-size:8px;font-weight:900;color:#b7a4d1;letter-spacing:.04em}.daily-bonus-day b{font-size:16px;font-weight:1000;color:#f4e7ff}.daily-bonus-day small{font-size:7px;font-weight:900;color:#87769f}.daily-bonus-day.is-current{border-color:#b86aff;background:linear-gradient(145deg,#6322b4,#35105f);box-shadow:0 0 16px #a243ff55,inset 0 1px 0 #ffffff2b}.daily-bonus-day.is-current span,.daily-bonus-day.is-current small{color:#f0d7ff}.daily-bonus-day.is-done{border-color:#4b9d78;background:linear-gradient(145deg,#173b32,#14251f)}.daily-bonus-day.is-done b,.daily-bonus-day.is-done small{color:#9df0c2}.daily-bonus-day.is-locked{opacity:.62}.daily-bonus-foot{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}.daily-bonus-foot>span{font-size:9px;line-height:1.35;color:#a99abf;max-width:48%}.daily-bonus-claim{flex:1;min-height:42px;padding:10px 12px;border:1px solid #d5a5ff;border-radius:13px;background:linear-gradient(110deg,#7725df,#a43cff);box-shadow:0 5px 18px #922cff44;color:#fff;font-size:10px;font-weight:1000;letter-spacing:.04em}.daily-bonus-claim:disabled{opacity:.65;filter:saturate(.6);box-shadow:none}.daily-bonus-loading{grid-column:1/-1;padding:18px 5px;text-align:center;color:#ad9ac7;font-size:10px}
+@media(min-width:520px){.daily-bonus-days{grid-template-columns:repeat(7,minmax(0,1fr))}.daily-bonus-day{min-height:75px}}
+</style>
+
 </head>
 
 <body>
@@ -1649,6 +1657,12 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     </div>
     <div class="tasks-hero-glow"></div>
   </header>
+
+  <section class="daily-bonus-card" id="dailyBonusCard">
+    <div class="daily-bonus-head"><div class="daily-bonus-icon">✦</div><div class="daily-bonus-title"><span>JAKONI REWARDS</span><h3>ЕЖЕДНЕВНЫЙ БОНУС</h3><p>Заходи каждый день и забирай больше кристаллов</p></div><div class="daily-bonus-total">50 <img class="daily-bonus-currency" src="/static/assets/crystal.png" alt=""></div></div>
+    <div id="dailyBonusDays" class="daily-bonus-days"><div class="daily-bonus-loading">Загружаем ежедневные награды…</div></div>
+    <div class="daily-bonus-foot"><span id="dailyBonusHint">Серия из 7 дней · пропуск дня сбрасывает прогресс</span><button id="dailyBonusClaim" type="button" class="daily-bonus-claim" onclick="claimDailyBonus()" disabled>ЗАГРУЗКА…</button></div>
+  </section>
 
   <div class="tasks-promo-grid">
     <button class="tasks-promo-card tasks-promo-friends" type="button" onclick="showPage('friends')">
@@ -2035,6 +2049,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
       <option value="giveaway">Внутренний розыгрыш JAKONI</option>
       <option value="concu_giveaway">Розыгрыш ConcuBot (код + проверка администратором)</option>
       <option value="proof">Универсальное задание · скриншоты + ручная проверка</option>
+      <option value="external_referrals">Рефералы в другом боте · скриншоты + ручная проверка</option>
     </select>
     <input class="trade-input" id="adminTaskChannel" placeholder="ID для проверки: @username или -100..." style="display:none">
     <input class="trade-input" id="adminTaskSponsorUrl" placeholder="Ссылка спонсора для кнопки «Подписаться»: https://t.me/..." style="display:none">
@@ -2352,6 +2367,7 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
     <div class="profile-action-row"><div class="profile-action-left"><span class="profile-action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><div><b>Напоминания от бота</b><small>Игровые события и готовность наград</small></div></div><input class="profile-switch" id="remindersToggle" type="checkbox" checked onchange="saveProfilePreference('reminders_enabled',this.checked)"></div>
     <div class="profile-action-row"><div class="profile-action-left"><span class="profile-action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-13h-7z"/></svg></span><div><b>Лёгкий режим</b><small>Уменьшает анимации и визуальные эффекты</small></div></div><input class="profile-switch" id="lightModeToggle" type="checkbox" onchange="saveProfilePreference('light_mode',this.checked)"></div>
     <div class="profile-action-row"><div class="profile-action-left"><span class="profile-action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4zM17 9a5 5 0 0 1 0 6M19 5a10 10 0 0 1 0 14"/></svg></span><div><b>Звуки</b><small>Звуковые эффекты интерфейса</small></div></div><input class="profile-switch" id="soundToggle" type="checkbox" checked onchange="saveProfilePreference('sound_enabled',this.checked)"></div>
+    <div class="profile-action-row"><div class="profile-action-left"><span class="profile-action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3Zm12-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3Z"/></svg></span><div><b>Новогодняя музыка</b><small>Jingle Bells · тихий фон без слов</small></div></div><input class="profile-switch" id="musicToggle" type="checkbox" checked onchange="saveProfilePreference('music_enabled',this.checked)"></div>
     <div class="profile-action-row"><div class="profile-action-left"><span class="profile-action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M10 18h4"/></svg></span><div><b>Добавить на главный экран</b><small>Быстрый запуск мини-приложения</small></div></div><button class="secondary-btn" onclick="promptInstallApp()">ДОБАВИТЬ ›</button></div>
   </div>
   <div class="panel profile-section-card profile-medals-card">
@@ -2377,6 +2393,7 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
 </div>
 <div class="subscription-faq-backdrop" id="subscriptionFaqModal" style="display:none" onclick="if(event.target===this)closeSubscriptionFaq()"><div class="subscription-faq-window"><button class="subscription-modal-close" onclick="closeSubscriptionFaq()">×</button><h3 data-faq-title>ПРЕМИУМ</h3><p data-faq-body></p><button class="subscription-modal-ok" onclick="closeSubscriptionFaq()">ПОНЯТНО</button></div></div>
 <div class="subscription-case-backdrop" id="subscriptionCaseModal" style="display:none" onclick="if(event.target===this)closeSubscriptionCaseModal()"><div class="subscription-case-window subscription-roulette-window"><button class="subscription-modal-close" type="button" onclick="closeSubscriptionCaseModal()">×</button><div class="subscription-case-kicker" data-case-title>ПРЕМИУМ · РАНДОМНЫЙ ДРОП</div><div class="subscription-roulette-viewport"><div class="subscription-roulette-pointer"></div><div class="subscription-roulette-track" id="subscriptionRouletteTrack"></div></div><h3 data-case-name>Забери свой случайный дроп</h3><strong data-case-value></strong><button type="button" data-case-open>ЗАБРАТЬ ДРОП</button></div></div>
+<audio id="jakoniBackgroundMusic" src="/static/assets/music/jingle-bells-instrumental.wav" preload="auto" loop playsinline></audio>
 <div id="snowLayer" aria-hidden="true"></div>
 
 
@@ -4736,7 +4753,7 @@ function setTaskStatus(status,button){
     renderJakoniTasks();
 }
 function taskTypeLabel(t){
-    const labels={telegram_subscription:'ПОДПИСКА НА КАНАЛ',telegram_vote:'ГОЛОСОВАНИЕ',telegram_boost:'БУСТ TELEGRAM',giveaway:'РОЗЫГРЫШ JAKONI',concu_giveaway:'РОЗЫГРЫШ CONCUBOT',proof:'ЗАДАНИЕ С ПОДТВЕРЖДЕНИЕМ',manual:t.task_link?'ПЕРЕХОД ПО ССЫЛКЕ':'ЗАДАНИЕ'};
+    const labels={telegram_subscription:'ПОДПИСКА НА КАНАЛ',telegram_vote:'ГОЛОСОВАНИЕ',telegram_boost:'БУСТ TELEGRAM',giveaway:'РОЗЫГРЫШ JAKONI',concu_giveaway:'РОЗЫГРЫШ CONCUBOT',proof:'ЗАДАНИЕ С ПОДТВЕРЖДЕНИЕМ',external_referrals:'РЕФЕРАЛЫ В ДРУГОМ БОТЕ',manual:t.task_link?'ПЕРЕХОД ПО ССЫЛКЕ':'ЗАДАНИЕ'};
     return labels[t.task_type]||'ЗАДАНИЕ';
 }
 function taskFallbackIcon(t){
@@ -4753,8 +4770,8 @@ function renderJakoniTasks(){
     if(!rows.length){el.innerHTML=`<div class="tasks-empty-state"><span>✦</span><b>Заданий пока нет</b><small>Загляни позже — новые задания появятся совсем скоро.</small></div>`;return;}
     el.innerHTML=rows.map(t=>{
         const verified=['telegram_subscription','telegram_boost'].includes(t.task_type);
-        const reviewRequired=['manual','telegram_vote','concu_giveaway','proof'].includes(t.task_type);
-        const proofTask=t.task_type==='proof';
+        const reviewRequired=['manual','telegram_vote','concu_giveaway','proof','external_referrals'].includes(t.task_type);
+        const proofTask=['proof','external_referrals'].includes(t.task_type);
         const isGiveaway=t.task_type==='giveaway';
         const isConcuGiveaway=t.task_type==='concu_giveaway';
         const channel=String(t.channel_username||'').replace(/^@/,'');
@@ -4839,6 +4856,19 @@ async function editProofTask(id){
  }catch(e){notify(e.message||'Не удалось открыть редактор');}
 }
 
+const DAILY_BONUS_VALUES=[5,12,20,27,35,42,50];
+let dailyBonusBusy=false;
+async function loadDailyBonus(){
+ const days=document.getElementById('dailyBonusDays'),btn=document.getElementById('dailyBonusClaim'),hint=document.getElementById('dailyBonusHint');if(!days||!btn)return;
+ try{
+  const d=await api('/api/tasks/daily-bonus');const day=Math.max(1,Math.min(7,Number(d.day||1)));const claimed=!!d.claimed_today;
+  days.innerHTML=DAILY_BONUS_VALUES.map((v,i)=>{const n=i+1,done=claimed?n<day:n<day,active=!claimed&&n===day,locked=n>day;const state=done?'✓':(active?'ЗАБРАТЬ':'🔒');return `<button type="button" class="daily-bonus-day ${done?'is-done':''} ${active?'is-current':''} ${locked?'is-locked':''}" ${active&&!claimed?'onclick="claimDailyBonus()"':''} ${!active?'disabled':''}><span>ДЕНЬ ${n}</span><b>+${v}</b><small>${done?'ПОЛУЧЕНО':(active?(claimed?'ПОЛУЧЕНО СЕГОДНЯ':'ЗАБРАТЬ'):'ЗАКРЫТО')}</small></button>`;}).join('');
+  btn.disabled=claimed||dailyBonusBusy;btn.innerHTML=claimed?`ДЕНЬ ${day} ПОЛУЧЕН`:`ЗАБРАТЬ +${Number(d.reward_cents||0)/100} <img class="daily-bonus-currency" src="/static/assets/crystal.png" alt="">`;
+  if(hint)hint.textContent=claimed?'Возвращайся завтра за следующим бонусом':'Текущий бонус доступен сегодня · пропуск дня сбрасывает серию';
+ }catch(e){days.innerHTML='<div class="daily-bonus-loading">Не удалось загрузить бонус. Нажми обновить задания.</div>';btn.disabled=true;btn.textContent='НЕДОСТУПНО';}
+}
+async function claimDailyBonus(){if(dailyBonusBusy)return;dailyBonusBusy=true;const btn=document.getElementById('dailyBonusClaim');if(btn){btn.disabled=true;btn.textContent='НАЧИСЛЯЕМ…';}try{const d=await api('/api/tasks/daily-bonus/claim','POST',{});notify(`День ${d.day}: начислено +${money(d.reward_cents)} 🌑`);await Promise.all([loadDailyBonus(),loadMe(),loadReferrals?.()||Promise.resolve()]);}catch(e){notify(e.message||'Не удалось забрать бонус');}finally{dailyBonusBusy=false;await loadDailyBonus();}}
+
 async function loadTasks() {
     const el=document.getElementById('homeTasksList');
     if(el&&!jakoniTaskItems.length)el.innerHTML='<div class="tasks-loading-state">Загружаем задания…</div>';
@@ -4853,6 +4883,7 @@ async function loadTasks() {
     // Load each reward panel independently: a slow endpoint must not leave the
     // other cards stuck in their initial "checking" state.
     const panels=[
+      ['dailyBonusCard',loadDailyBonus,'Не удалось загрузить ежедневный бонус'],
       ['dailyUsernameTask',loadDailyUsernameTask,'Не удалось проверить ежедневное задание'],
       ['referrals10Task',loadReferralMilestone,'Не удалось проверить награду за 10 друзей'],
       ['referrals50Task',loadReferral50Milestone,'Не удалось проверить награду за 50 друзей']
@@ -4883,8 +4914,8 @@ async function loadAdminTasks() {
     try {
         const data = await api('/api/admin/tasks');
         el.innerHTML = data.tasks.length ? data.tasks.map(t => `<div class="admin-task-row">
-            <div><b>${escapeHtml(t.title)}</b><small>${t.active ? 'Активно' : 'Выключено'} · ${t.task_type==='giveaway' ? 'Участников: '+Number(t.participants||0) : '+'+money(t.reward_cents)+' 🌑'+(t.task_type==='proof'?' · СКРИНШОТЫ / РУЧНАЯ ПРОВЕРКА':'')}</small></div>
-            <div class="admin-task-actions">${t.task_type==='giveaway' ? `<button onclick="showGiveawayParticipants(${t.id})">УЧАСТНИКИ</button><button onclick="adminAddTaskGiveawayParticipant(${t.id})">+ УЧАСТНИК</button><button onclick="adminChooseTaskGiveawayWinner(${t.id})">ВЫБРАТЬ ПОБЕДИТЕЛЯ</button>` : ''}${t.task_type==='proof'?`<button onclick="editProofTask(${t.id})">РЕДАКТИРОВАТЬ</button>`:''}<button onclick="toggleAdminTask(${t.id},${t.active})">${t.active ? 'ВЫКЛ' : 'ВКЛ'}</button><button onclick="deleteAdminTask(${t.id})">УДАЛИТЬ</button></div>
+            <div><b>${escapeHtml(t.title)}</b><small>${t.active ? 'Активно' : 'Выключено'} · ${t.task_type==='giveaway' ? 'Участников: '+Number(t.participants||0) : '+'+money(t.reward_cents)+' 🌑'+(['proof','external_referrals'].includes(t.task_type)?' · СКРИНШОТЫ / РУЧНАЯ ПРОВЕРКА':'')}</small></div>
+            <div class="admin-task-actions">${t.task_type==='giveaway' ? `<button onclick="showGiveawayParticipants(${t.id})">УЧАСТНИКИ</button><button onclick="adminAddTaskGiveawayParticipant(${t.id})">+ УЧАСТНИК</button><button onclick="adminChooseTaskGiveawayWinner(${t.id})">ВЫБРАТЬ ПОБЕДИТЕЛЯ</button>` : ''}${['proof','external_referrals'].includes(t.task_type)?`<button onclick="editProofTask(${t.id})">РЕДАКТИРОВАТЬ</button>`:''}<button onclick="toggleAdminTask(${t.id},${t.active})">${t.active ? 'ВЫКЛ' : 'ВКЛ'}</button><button onclick="deleteAdminTask(${t.id})">УДАЛИТЬ</button></div>
         </div>`).join('') : '<div class="muted" style="font-size:10px">Заданий пока нет.</div>';
     } catch(e) { el.innerHTML = `<div class="muted">${escapeHtml(e.message)}</div>`; }
 }
@@ -5514,6 +5545,7 @@ async function init() {
     void loadFastBalance();
     const initialJobs = [
         loadMe(),
+        loadProfilePreferences(),
         loadTasks(),
         loadCases(),
         loadFeed(),
@@ -8267,8 +8299,14 @@ button.battle-room-close {
 @media(max-width:420px){.jfh-paid-grid{grid-template-columns:1fr 1fr}.jfh-plan-grid{grid-template-columns:1fr 1fr}.jfh-grid{gap:6px}.jfh-lot{padding:8px}}
 </style>
 <script id="jakoni-user-preferences-script">
-async function loadProfilePreferences(){try{const d=await api('/api/settings/preferences');[['remindersToggle','reminders_enabled'],['lightModeToggle','light_mode'],['soundToggle','sound_enabled']].forEach(([id,k])=>{const e=document.getElementById(id);if(e)e.checked=!!d[k];});const lang=document.getElementById('profileLanguage');if(lang)lang.value=d.language||'ru';document.body.classList.toggle('jakoni-light-mode',!!d.light_mode);document.documentElement.dataset.jakoniLanguage=d.language||'ru';window.jakoniSoundEnabled=!!d.sound_enabled;}catch(e){}}
-async function saveProfilePreference(key,value){try{const current={};const ids={reminders_enabled:'remindersToggle',light_mode:'lightModeToggle',sound_enabled:'soundToggle'};for(const [k,id] of Object.entries(ids))current[k]=k===key?!!value:!!document.getElementById(id)?.checked;current.language=key==='language'?String(value):String(document.getElementById('profileLanguage')?.value||'ru');const d=await api('/api/settings/preferences','PUT',current);document.body.classList.toggle('jakoni-light-mode',!!d.light_mode);document.documentElement.dataset.jakoniLanguage=d.language||'ru';window.jakoniSoundEnabled=!!d.sound_enabled;notify('Настройки сохранены');}catch(e){notify(e.message||'Не удалось сохранить настройку');loadProfilePreferences();}}
+
+window.jakoniMusicEnabled=false;
+function applyJakoniMusicPreference(){const a=document.getElementById('jakoniBackgroundMusic');if(!a)return;const enabled=window.jakoniMusicEnabled!==false;a.volume=0.10;if(!enabled){a.pause();return;}if(window.jakoniMusicUserInteracted){const p=a.play();if(p&&p.catch)p.catch(()=>{});}}
+function startJakoniMusicAfterGesture(){window.jakoniMusicUserInteracted=true;applyJakoniMusicPreference();document.removeEventListener('pointerdown',startJakoniMusicAfterGesture);document.removeEventListener('touchstart',startJakoniMusicAfterGesture);document.removeEventListener('keydown',startJakoniMusicAfterGesture);}
+document.addEventListener('pointerdown',startJakoniMusicAfterGesture,{passive:true});document.addEventListener('touchstart',startJakoniMusicAfterGesture,{passive:true});document.addEventListener('keydown',startJakoniMusicAfterGesture);
+
+async function loadProfilePreferences(){try{const d=await api('/api/settings/preferences');[['remindersToggle','reminders_enabled'],['lightModeToggle','light_mode'],['soundToggle','sound_enabled'],['musicToggle','music_enabled']].forEach(([id,k])=>{const e=document.getElementById(id);if(e)e.checked=!!d[k];});const lang=document.getElementById('profileLanguage');if(lang)lang.value=d.language||'ru';document.body.classList.toggle('jakoni-light-mode',!!d.light_mode);document.documentElement.dataset.jakoniLanguage=d.language||'ru';window.jakoniSoundEnabled=!!d.sound_enabled;window.jakoniMusicEnabled=d.music_enabled!==false;applyJakoniMusicPreference();}catch(e){}}
+async function saveProfilePreference(key,value){try{const current={};const ids={reminders_enabled:'remindersToggle',light_mode:'lightModeToggle',sound_enabled:'soundToggle',music_enabled:'musicToggle'};for(const [k,id] of Object.entries(ids))current[k]=k===key?!!value:!!document.getElementById(id)?.checked;current.language=key==='language'?String(value):String(document.getElementById('profileLanguage')?.value||'ru');const d=await api('/api/settings/preferences','PUT',current);document.body.classList.toggle('jakoni-light-mode',!!d.light_mode);document.documentElement.dataset.jakoniLanguage=d.language||'ru';window.jakoniSoundEnabled=!!d.sound_enabled;window.jakoniMusicEnabled=d.music_enabled!==false;applyJakoniMusicPreference();notify('Настройки сохранены');}catch(e){notify(e.message||'Не удалось сохранить настройку');loadProfilePreferences();}}
 function promptInstallApp(){if(window.__jakoniInstallPrompt){window.__jakoniInstallPrompt.prompt();window.__jakoniInstallPrompt=null;return;}notify(/iphone|ipad|ipod/i.test(navigator.userAgent)?'На iPhone: нажми «Поделиться» в Safari → «На экран Домой».':'Открой меню браузера и выбери «Установить приложение» или «Добавить на главный экран».');}
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();window.__jakoniInstallPrompt=e;});
 document.addEventListener('click',e=>{if(window.jakoniSoundEnabled===false)return;const b=e.target.closest('button');if(!b||b.disabled)return;try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;const c=new C(),o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=620;g.gain.setValueAtTime(.025,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.045);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+.05);o.onended=()=>c.close();}catch(_){}} ,{passive:true});
