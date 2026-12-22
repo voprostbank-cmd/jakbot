@@ -93,8 +93,8 @@ def is_admin(user_id):
 
 def main_keyboard():
     rows = []
-    if WEBAPP_URL:
-        rows.append([KeyboardButton(text="🚀 Открыть JAKONI UP", web_app=WebAppInfo(url=WEBAPP_URL))])
+    # Mini App is opened from the Telegram chat/menu entry, not from the
+    # persistent reply keyboard. Keep only the account/payment actions here.
     rows.extend([
         [KeyboardButton(text="⭐ Мой баланс"), KeyboardButton(text="🎟 Промокод / чек")],
         [KeyboardButton(text="👤 Мой профиль")],

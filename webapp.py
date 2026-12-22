@@ -7137,6 +7137,15 @@ async def ensure_deposit_race_schema(con):
     )""")
     await con.execute("INSERT OR IGNORE INTO deposit_race_settings(id) VALUES(1)")
     await con.execute('CREATE INDEX IF NOT EXISTS idx_economy_deposit_race ON economy_events(event_type,created_at,user_id)')
+    # The bot's Telegram payment handler records confirmed payments here. Keep
+    # the table available on older databases as well as fresh installations.
+    await con.execute("""CREATE TABLE IF NOT EXISTS star_payment_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        event_type TEXT NOT NULL, stars INTEGER NOT NULL DEFAULT 0,
+        amount_cents INTEGER NOT NULL DEFAULT 0,
+        telegram_charge_id TEXT NOT NULL DEFAULT '',
+        details_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
+    )""")
     # The skin catalogue is shared with the referral race, but ensure it here too
     # so prize saving never fails on databases created before that feature existed.
     await con.execute("""CREATE TABLE IF NOT EXISTS race_skin_catalog (
@@ -7192,16 +7201,34 @@ async def finalize_expired_deposit_race(con, now=None):
     cur=await con.execute('SELECT id FROM deposit_race_completions WHERE started_at=?',(started,))
     if await cur.fetchone():
         await con.execute('UPDATE deposit_race_settings SET active=0 WHERE id=1'); return None
-    cur=await con.execute("""SELECT e.user_id,COUNT(*) AS deposit_count,
-        COALESCE(SUM(COALESCE(CAST(json_extract(e.details_json,'$.base_credit_cents') AS INTEGER), CAST(CAST(json_extract(e.details_json,'$.stars') AS REAL)*CAST(json_extract(e.details_json,'$.rate') AS REAL)*100 AS INTEGER), e.amount_cents)),0) AS deposit_sum_cents,
+    # Use the same combined payment ledger as the live leaderboard. This is
+    # important because bot.py's successful-payment handler writes
+    # star_payment_events while the Mini App handler writes economy_events.
+    cur=await con.execute("""WITH deposit_events AS (
+        SELECT e.user_id,e.amount_cents,e.details_json,e.created_at,
+               COALESCE(CAST(json_extract(e.details_json,'$.stars') AS INTEGER),0) AS stars,
+               COALESCE(CAST(json_extract(e.details_json,'$.charge_id') AS TEXT),'') AS charge_id
+        FROM economy_events e
+        WHERE e.event_type LIKE '%deposit%' AND e.event_type NOT LIKE '%refund%' AND e.amount_cents>0
+        UNION ALL
+        SELECT s.user_id,s.amount_cents,s.details_json,s.created_at,COALESCE(s.stars,0),COALESCE(s.telegram_charge_id,'')
+        FROM star_payment_events s
+        WHERE s.event_type='successful_payment' AND s.amount_cents>0
+          AND NOT EXISTS (SELECT 1 FROM economy_events e WHERE e.event_type LIKE '%deposit%'
+            AND COALESCE(CAST(json_extract(e.details_json,'$.charge_id') AS TEXT),'')=s.telegram_charge_id)
+    )
+    SELECT d.user_id,COUNT(*) AS deposit_count,
+        COALESCE(SUM(COALESCE(NULLIF(CAST(json_extract(d.details_json,'$.base_credit_cents') AS INTEGER),0),
+            CASE WHEN d.stars>0 THEN CAST(d.stars*120 AS INTEGER) ELSE d.amount_cents END)),0) AS deposit_sum_cents,
         COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
         COALESCE(p.username,'') AS username
-        FROM economy_events e LEFT JOIN app_user_profiles p ON p.user_id=e.user_id
-        WHERE e.event_type LIKE '%deposit%' AND e.amount_cents>0 AND e.event_type NOT LIKE '%refund%'
-          AND e.created_at>=? AND e.created_at<=?
-          AND NOT EXISTS(SELECT 1 FROM economy_events rf WHERE rf.user_id=e.user_id AND rf.event_type LIKE '%refund%'
-            AND json_extract(rf.details_json,'$.charge_id')=json_extract(e.details_json,'$.charge_id'))
-        GROUP BY e.user_id ORDER BY deposit_sum_cents DESC,MIN(e.created_at) ASC LIMIT 10""",(started,ends))
+    FROM deposit_events d LEFT JOIN app_user_profiles p ON p.user_id=d.user_id
+    WHERE d.amount_cents>0 AND d.created_at>=? AND d.created_at<=?
+      AND NOT EXISTS (SELECT 1 FROM economy_events rf WHERE rf.user_id=d.user_id AND rf.event_type LIKE '%refund%'
+        AND d.charge_id<>'' AND COALESCE(CAST(json_extract(rf.details_json,'$.charge_id') AS TEXT),'')=d.charge_id)
+      AND NOT EXISTS (SELECT 1 FROM star_payment_events rf WHERE rf.user_id=d.user_id
+        AND rf.event_type='refunded_payment' AND d.charge_id<>'' AND rf.telegram_charge_id=d.charge_id)
+    GROUP BY d.user_id ORDER BY deposit_sum_cents DESC,MIN(d.created_at) ASC LIMIT 10""",(started,ends))
     rows=await cur.fetchall(); cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes')
     prize_map={int(x[0]):x for x in await cur.fetchall()}; winners=[]
     for place,row in enumerate(rows,1):
@@ -7269,15 +7296,48 @@ async def get_deposit_race(user=Depends(authorized_user)):
         if bool(cfg['active']) and not active:
             await con.execute('UPDATE deposit_race_settings SET active=0 WHERE id=1'); await con.commit()
         if started>0:
-            cur=await con.execute("""SELECT e.user_id, COUNT(*) AS deposit_count,
-                COALESCE(SUM(COALESCE(CAST(json_extract(e.details_json,'$.base_credit_cents') AS INTEGER), CAST(CAST(json_extract(e.details_json,'$.stars') AS REAL)*CAST(json_extract(e.details_json,'$.rate') AS REAL)*100 AS INTEGER), e.amount_cents)),0) AS deposit_sum_cents,
-                COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
-                COALESCE(p.username,'') AS username,COALESCE(p.photo_url,'') AS photo_url
-                FROM economy_events e LEFT JOIN app_user_profiles p ON p.user_id=e.user_id
-                WHERE e.event_type LIKE '%deposit%' AND e.amount_cents>0
-                  AND e.event_type NOT LIKE '%refund%' AND e.created_at>=? AND e.created_at<=?
-                  AND NOT EXISTS (SELECT 1 FROM economy_events rf WHERE rf.user_id=e.user_id AND rf.event_type LIKE '%refund%' AND json_extract(rf.details_json,'$.charge_id')=json_extract(e.details_json,'$.charge_id'))
-                GROUP BY e.user_id ORDER BY deposit_sum_cents DESC, MIN(e.created_at) ASC LIMIT 50""",(started, min(ends or now,now)))
+            # Some bot deployments acknowledge Telegram Stars in the bot.py
+            # handler, which records star_payment_events (not economy_events).
+            # Include both ledgers and fall back to the bot ledger only when the
+            # matching economy event is absent, so a payment is never double-counted.
+            cur=await con.execute("""WITH deposit_events AS (
+                    SELECT e.user_id, e.amount_cents, e.details_json, e.created_at,
+                           COALESCE(CAST(json_extract(e.details_json,'$.stars') AS INTEGER),0) AS stars,
+                           COALESCE(CAST(json_extract(e.details_json,'$.charge_id') AS TEXT),'') AS charge_id
+                    FROM economy_events e
+                    WHERE e.event_type LIKE '%deposit%' AND e.event_type NOT LIKE '%refund%' AND e.amount_cents>0
+                    UNION ALL
+                    SELECT s.user_id, s.amount_cents, s.details_json, s.created_at,
+                           COALESCE(s.stars,0) AS stars, COALESCE(s.telegram_charge_id,'') AS charge_id
+                    FROM star_payment_events s
+                    WHERE s.event_type='successful_payment' AND s.amount_cents>0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM economy_events e
+                          WHERE e.event_type LIKE '%deposit%'
+                            AND COALESCE(CAST(json_extract(e.details_json,'$.charge_id') AS TEXT),'')=s.telegram_charge_id
+                      )
+                )
+                SELECT d.user_id, COUNT(*) AS deposit_count,
+                    COALESCE(SUM(COALESCE(
+                        NULLIF(CAST(json_extract(d.details_json,'$.base_credit_cents') AS INTEGER),0),
+                        CASE WHEN d.stars>0 THEN CAST(d.stars*120 AS INTEGER) ELSE d.amount_cents END
+                    )),0) AS deposit_sum_cents,
+                    COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
+                    COALESCE(p.username,'') AS username,COALESCE(p.photo_url,'') AS photo_url
+                FROM deposit_events d LEFT JOIN app_user_profiles p ON p.user_id=d.user_id
+                WHERE d.amount_cents>0 AND d.created_at>=? AND d.created_at<=?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM economy_events rf
+                      WHERE rf.user_id=d.user_id AND rf.event_type LIKE '%refund%'
+                        AND d.charge_id<>''
+                        AND COALESCE(CAST(json_extract(rf.details_json,'$.charge_id') AS TEXT),'')=d.charge_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM star_payment_events rf
+                      WHERE rf.user_id=d.user_id AND rf.event_type='refunded_payment'
+                        AND d.charge_id<>'' AND rf.telegram_charge_id=d.charge_id
+                  )
+                GROUP BY d.user_id ORDER BY deposit_sum_cents DESC, MIN(d.created_at) ASC LIMIT 50""",(started, min(ends or now,now)))
             rows=await cur.fetchall()
         else: rows=[]
         cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes ORDER BY place')
