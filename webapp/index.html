@@ -5571,8 +5571,8 @@ setInterval(()=>{if(raceMode==='weekly'&&raceCountdown>0){raceCountdown--;const 
   // users never need to join or press a button after making a deposit.
   setInterval(()=>{if(raceMode==='deposit'&&document.visibilityState==='visible')loadRace();},12000);
 
-init();
-
+// App initialization is deferred until every inline script has loaded.
+// init() uses functions declared in later script blocks in this HTML file.
 applySnow(true);
 
 // JAKONI 2.0: compact avatar menu, keeping existing profile/admin routes.
@@ -10473,3 +10473,27 @@ document.addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('.li
 </style>
 
 <style id="jakoni-admin-name-overflow-fix">#adminTaskSubmissions .admin-task-row>div:first-child,#adminProofSubmissions .admin-proof-card-head>div{min-width:0;max-width:100%;overflow:hidden}#adminTaskSubmissions .admin-task-row b,#adminProofSubmissions .admin-proof-card-head b{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:normal}#adminTaskSubmissions .admin-task-row small,#adminProofSubmissions .admin-proof-card-head small{display:block;max-width:100%;overflow-wrap:anywhere;word-break:break-word}#adminTaskSubmissions .admin-task-row,#adminProofSubmissions .admin-proof-card{min-width:0;overflow:hidden}#adminTaskSubmissions .admin-task-actions{flex-shrink:0}</style>
+
+<script id="jakoni-safe-app-bootstrap">
+(function(){
+  function startJakoniApp(){
+    if(window.__jakoniAppInitStarted) return;
+    window.__jakoniAppInitStarted = true;
+    if(typeof init !== 'function'){
+      console.error('[JAKONI_INIT] init() is not available after scripts loaded');
+      return;
+    }
+    Promise.resolve().then(function(){ return init(); }).catch(function(error){
+      console.error('[JAKONI_INIT] startup failed:', error);
+      var splash=document.getElementById('jakoniSplash');
+      if(splash) splash.classList.add('hide');
+      document.body.classList.add('app-ready');
+    });
+  }
+  if(document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startJakoniApp, {once:true});
+  } else {
+    setTimeout(startJakoniApp, 0);
+  }
+})();
+</script>
