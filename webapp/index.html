@@ -5148,6 +5148,9 @@ function startDepositRaceCountdown(endsAtSeconds, active){
   if(depositRaceTicker){clearInterval(depositRaceTicker);depositRaceTicker=null;}
   depositRaceEndsAtMs=Number(endsAtSeconds||0)*1000;
   const render=()=>{
+    // The timer is shared visually, but each race owns its own clock. A hidden
+    // race must never overwrite the currently selected tab's countdown.
+    if(raceMode!=='deposit')return;
     const el=document.getElementById('raceTimerText');if(!el)return;
     if(!active||!depositRaceEndsAtMs){el.textContent='Гонка не запущена';return;}
     const left=Math.max(0,Math.ceil((depositRaceEndsAtMs-Date.now())/1000));
@@ -5169,6 +5172,7 @@ function raceSkinDisplayName(value){
 }
 function setRaceMode(mode) {
     raceMode = mode === 'deposit' ? 'deposit' : 'weekly';
+    if(raceMode!=='deposit' && depositRaceTicker){clearInterval(depositRaceTicker);depositRaceTicker=null;}
     // Invalidate any previous request immediately. A slower response from the
     // previous tab must never overwrite the newly selected race.
     raceLoadVersion++;
@@ -5525,7 +5529,10 @@ async function init() {
 }
 
 
-setInterval(()=>{if(raceCountdown>0){raceCountdown--;const timer=document.getElementById('raceTimerText');if(timer)timer.textContent='До завершения: '+formatRaceRemaining(raceCountdown);if(raceCountdown===0)loadRace();}},1000);
+setInterval(()=>{if(raceMode==='weekly'&&raceCountdown>0){raceCountdown--;const timer=document.getElementById('raceTimerText');if(timer)timer.textContent='До завершения: '+formatRaceRemaining(raceCountdown);if(raceCountdown===0)loadRace();}},1000);
+  // Refresh the depositor leaderboard automatically while its tab is open;
+  // users never need to join or press a button after making a deposit.
+  setInterval(()=>{if(raceMode==='deposit'&&document.visibilityState==='visible')loadRace();},12000);
 
 init();
 
