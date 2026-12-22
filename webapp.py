@@ -1535,7 +1535,7 @@ async def startup():
             await con.execute('ALTER TABLE user_settings ADD COLUMN snow_enabled INTEGER NOT NULL DEFAULT 1')
         if 'telegram_notifications' not in settings_columns:
             await con.execute('ALTER TABLE user_settings ADD COLUMN telegram_notifications INTEGER NOT NULL DEFAULT 0')
-        for col, definition in (('reminders_enabled','INTEGER NOT NULL DEFAULT 1'),('light_mode','INTEGER NOT NULL DEFAULT 0'),('sound_enabled','INTEGER NOT NULL DEFAULT 1'),('language','TEXT NOT NULL DEFAULT "ru"'),('upgrade_preferred_chance','INTEGER NOT NULL DEFAULT 25')):
+        for col, definition in (('reminders_enabled','INTEGER NOT NULL DEFAULT 1'),('light_mode','INTEGER NOT NULL DEFAULT 0'),('sound_enabled','INTEGER NOT NULL DEFAULT 1'),('music_enabled','INTEGER NOT NULL DEFAULT 1'),('language','TEXT NOT NULL DEFAULT "ru"'),('upgrade_preferred_chance','INTEGER NOT NULL DEFAULT 25')):
             if col not in settings_columns:
                 await con.execute(f'ALTER TABLE user_settings ADD COLUMN {col} {definition}')
 
@@ -3994,18 +3994,19 @@ async def referral_list(page: int = 1, user=Depends(authorized_user)):
     now = time.time()
     cutoff = now - 3 * 86400
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_task_schema(con)
         await touch_app_user_profile(con, user)
         await con.commit()
         cur = await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?', (uid,))
         total = int((await cur.fetchone())[0] or 0)
-        cur = await con.execute('SELECT COUNT(*) FROM users u JOIN app_user_profiles p ON p.user_id=u.user_id WHERE u.referrer_id=? AND p.last_seen_at>=?', (uid, cutoff))
+        cur = await con.execute('SELECT COUNT(*) FROM users u JOIN app_referral_activations a ON a.referred_user_id=u.user_id WHERE u.referrer_id=?', (uid,))
         active_total = int((await cur.fetchone())[0] or 0)
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
         cur = await con.execute('''
             SELECT u.user_id, u.created_at,
                    COALESCE(p.display_name,''), COALESCE(p.username,''), COALESCE(p.photo_url,''),
-                   p.first_seen_at, p.last_seen_at
+                   p.first_seen_at, p.last_seen_at, EXISTS(SELECT 1 FROM app_referral_activations a WHERE a.referred_user_id=u.user_id)
             FROM users u
             LEFT JOIN app_user_profiles p ON p.user_id=u.user_id
             WHERE u.referrer_id=?
@@ -4014,11 +4015,11 @@ async def referral_list(page: int = 1, user=Depends(authorized_user)):
         ''', (uid, page_size, (page - 1) * page_size))
         rows = await cur.fetchall()
     referrals = []
-    for rid, invited_at, display_name, username, photo_url, first_seen, last_seen in rows:
+    for rid, invited_at, display_name, username, photo_url, first_seen, last_seen, activated in rows:
         # Telegram display name may contain multiple words; show only its first word.
         label_source = (display_name or username or 'Игрок').strip()
         first_word = label_source.split()[0] if label_source else 'Игрок'
-        is_active = bool(last_seen and float(last_seen) >= cutoff)
+        is_active = bool(activated)
         referrals.append({
             'user_id': rid,
             'name': first_word,
@@ -5066,10 +5067,10 @@ async def save_snow_setting(payload: dict, user=Depends(authorized_user)):
 async def get_user_preferences(user=Depends(authorized_user)):
     uid=int(user['id'])
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        cur=await con.execute('SELECT reminders_enabled,light_mode,sound_enabled,language FROM user_settings WHERE user_id=?',(uid,))
+        cur=await con.execute('SELECT reminders_enabled,light_mode,sound_enabled,language, music_enabled FROM user_settings WHERE user_id=?',(uid,))
         row=await cur.fetchone()
     return {'reminders_enabled':bool(row[0]) if row else True,'light_mode':bool(row[1]) if row else False,
-            'sound_enabled':bool(row[2]) if row else True,'language':str(row[3] or 'ru') if row else 'ru'}
+            'sound_enabled':bool(row[2]) if row else True,'language':str(row[3] or 'ru') if row else 'ru','music_enabled':bool(row[4]) if row else True}
 
 @app.put('/api/settings/preferences')
 async def update_user_preferences(payload:dict,user=Depends(authorized_user)):
@@ -5078,13 +5079,14 @@ async def update_user_preferences(payload:dict,user=Depends(authorized_user)):
     reminders=1 if bool(payload.get('reminders_enabled',True)) else 0
     light=1 if bool(payload.get('light_mode',False)) else 0
     sound=1 if bool(payload.get('sound_enabled',True)) else 0
+    music=1 if bool(payload.get('music_enabled',True)) else 0
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        await con.execute('''INSERT INTO user_settings(user_id,steam_trade_url,reminders_enabled,light_mode,sound_enabled,language)
-            VALUES(?, '', ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET reminders_enabled=excluded.reminders_enabled,
-            light_mode=excluded.light_mode,sound_enabled=excluded.sound_enabled,language=excluded.language''',
-            (uid,reminders,light,sound,language))
+        await con.execute('''INSERT INTO user_settings(user_id,steam_trade_url,reminders_enabled,light_mode,sound_enabled,language,music_enabled)
+            VALUES(?, '', ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET reminders_enabled=excluded.reminders_enabled,
+            light_mode=excluded.light_mode,sound_enabled=excluded.sound_enabled,language=excluded.language,music_enabled=excluded.music_enabled''',
+            (uid,reminders,light,sound,language,music))
         await con.commit()
-    return {'ok':True,'reminders_enabled':bool(reminders),'light_mode':bool(light),'sound_enabled':bool(sound),'language':language}
+    return {'ok':True,'reminders_enabled':bool(reminders),'light_mode':bool(light),'sound_enabled':bool(sound),'language':language,'music_enabled':bool(music)}
 
 
 @app.get('/api/upgrade/settings')
@@ -6456,6 +6458,15 @@ async def ensure_task_schema(con):
     await con.execute('''CREATE TABLE IF NOT EXISTS referral_50_milestone_claims (
         user_id INTEGER PRIMARY KEY, claimed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )''')
+    # A referral becomes active only after claiming at least one daily reward.
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_referral_activations (
+        referred_user_id INTEGER PRIMARY KEY, referrer_id INTEGER NOT NULL, activated_at REAL NOT NULL
+    )''')
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_referral_activations_referrer ON app_referral_activations(referrer_id)')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_daily_bonus_state (
+        user_id INTEGER PRIMARY KEY, day_index INTEGER NOT NULL DEFAULT 0,
+        last_claim_date TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL DEFAULT 0
+    )''')
     await con.commit()
 
 
@@ -6838,7 +6849,9 @@ async def submit_task_proof(task_id:int,payload:dict,user=Depends(authorized_use
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute("SELECT id FROM app_tasks WHERE id=? AND active=1 AND task_type='proof'",(task_id,))
-        if not await cur.fetchone(): raise HTTPException(404,'Задание не найдено или недоступно')
+        if not await cur.fetchone():
+            cur=await con.execute("SELECT id FROM app_tasks WHERE id=? AND active=1 AND task_type='external_referrals'",(task_id,))
+            if not await cur.fetchone(): raise HTTPException(404,'Задание не найдено или недоступно')
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT status FROM task_submissions WHERE user_id=? AND task_id=?',(uid,task_id)); old=await cur.fetchone()
         if old and old[0]=='pending':
@@ -6998,6 +7011,51 @@ async def claim_task(task_id: int, user=Depends(authorized_user)):
             raise HTTPException(500, 'Не удалось начислить награду. Попробуй ещё раз.')
 
     return {'ok': True, 'reward_cents': reward}
+
+
+DAILY_BONUS_REWARDS_CENTS = [500, 1200, 2000, 2700, 3500, 4200, 5000]
+
+def _jakoni_bonus_date():
+    # Fixed Moscow business day, independent of Railway host timezone.
+    return time.strftime('%Y-%m-%d', time.gmtime(time.time() + 3 * 3600))
+
+@app.get('/api/tasks/daily-bonus')
+async def daily_bonus_status(user=Depends(authorized_user)):
+    uid=int(user['id']); today=_jakoni_bonus_date(); yesterday=time.strftime('%Y-%m-%d', time.gmtime(time.time()+3*3600-86400))
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_task_schema(con)
+        cur=await con.execute('SELECT day_index,last_claim_date FROM app_daily_bonus_state WHERE user_id=?',(uid,)); row=await cur.fetchone()
+    last_day=int(row[0] or 0) if row else 0; last_date=str(row[1] or '') if row else ''
+    claimed=last_date==today
+    if claimed: day=max(1,min(7,last_day))
+    elif last_date==yesterday: day=(last_day%7)+1 if last_day else 1
+    else: day=1
+    return {'ok':True,'day':day,'claimed_today':claimed,'reward_cents':DAILY_BONUS_REWARDS_CENTS[day-1],
+            'rewards_cents':DAILY_BONUS_REWARDS_CENTS,'last_day':last_day,'last_claim_date':last_date}
+
+@app.post('/api/tasks/daily-bonus/claim')
+async def claim_daily_bonus(user=Depends(authorized_user)):
+    uid=int(user['id']); today=_jakoni_bonus_date(); yesterday=time.strftime('%Y-%m-%d', time.gmtime(time.time()+3*3600-86400)); now=time.time()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_task_schema(con)
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT day_index,last_claim_date FROM app_daily_bonus_state WHERE user_id=?',(uid,)); row=await cur.fetchone()
+        last_day=int(row[0] or 0) if row else 0; last_date=str(row[1] or '') if row else ''
+        if last_date==today:
+            await con.rollback(); raise HTTPException(409,'Ежедневный бонус уже получен сегодня')
+        day=(last_day%7)+1 if last_date==yesterday and last_day else 1
+        reward=DAILY_BONUS_REWARDS_CENTS[day-1]
+        cur=await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(reward,reward,uid))
+        if cur.rowcount!=1:
+            await con.rollback(); raise HTTPException(404,'Пользователь не найден')
+        await con.execute('''INSERT INTO app_daily_bonus_state(user_id,day_index,last_claim_date,updated_at) VALUES(?,?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET day_index=excluded.day_index,last_claim_date=excluded.last_claim_date,updated_at=excluded.updated_at''',(uid,day,today,now))
+        await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,reward,f'Ежедневный бонус · День {day}'))
+        # Mark the invited user as an active referral only after their first daily bonus is claimed.
+        await con.execute('''INSERT OR IGNORE INTO app_referral_activations(referred_user_id,referrer_id,activated_at)
+            SELECT user_id,referrer_id,? FROM users WHERE user_id=? AND referrer_id IS NOT NULL AND referrer_id<>0''',(now,uid))
+        await con.commit()
+    return {'ok':True,'day':day,'reward_cents':reward,'claimed_today':True}
 
 
 @app.get('/api/tasks/referrals-10')
@@ -7826,7 +7884,7 @@ async def task_channel_photo(task_id:int):
 async def admin_task_submissions(limit:int=10,offset:int=0,proof_only:int=0,user=Depends(authorized_user)):
     require_admin(user)
     limit=max(1,min(int(limit or 10),10)); offset=max(0,min(int(offset or 0),100000000))
-    proof_filter = " AND t.task_type='proof'" if int(proof_only or 0)==1 else " AND COALESCE(t.task_type,'manual')<>'proof'"
+    proof_filter = " AND t.task_type IN ('proof','external_referrals')" if int(proof_only or 0)==1 else " AND COALESCE(t.task_type,'manual') NOT IN ('proof','external_referrals')"
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute("SELECT COUNT(*) FROM task_submissions s JOIN app_tasks t ON t.id=s.task_id WHERE s.status='pending'"+proof_filter)
@@ -7997,7 +8055,7 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
         raise HTTPException(400,'Укажи ссылку на розыгрыш ConcuBot')
     if task_type == 'telegram_subscription' and task_link and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)', task_link):
         raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
-    if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway','concu_giveaway','proof'):
+    if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway','concu_giveaway','proof','external_referrals'):
         raise HTTPException(400,'Неизвестный тип задания')
     if task_type in ('telegram_subscription','telegram_vote','telegram_boost') and not channel:
         raise HTTPException(400,'Для задания укажи @username канала')
@@ -8059,7 +8117,7 @@ async def admin_update_task(task_id:int,payload:dict,user=Depends(authorized_use
         if not existing: raise HTTPException(404,'Задание не найдено')
         if 'active' in payload:
             fields.append('active=?'); values.append(1 if payload.get('active') else 0)
-        if existing[0]=='proof':
+        if existing[0] in ('proof','external_referrals'):
             if 'title' in payload:
                 title=str(payload.get('title') or '').strip()[:120]
                 if not title: raise HTTPException(400,'Название задания не может быть пустым')
