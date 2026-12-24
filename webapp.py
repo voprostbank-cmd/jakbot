@@ -7234,6 +7234,19 @@ async def ensure_deposit_race_schema(con):
         reason TEXT NOT NULL DEFAULT '', decided_at REAL NOT NULL,
         telegram_sent INTEGER NOT NULL DEFAULT 0, UNIQUE(completion_id,place)
     )""")
+    # Transparent organizer-controlled virtual entries. They affect the displayed
+    # ranking, but are never treated as real deposits or paid real-world prizes.
+    await con.execute("""CREATE TABLE IF NOT EXISTS deposit_race_virtual_participants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        race_started_at REAL NOT NULL,
+        display_name TEXT NOT NULL,
+        avatar_data TEXT NOT NULL DEFAULT '',
+        deposit_sum_cents INTEGER NOT NULL DEFAULT 0,
+        deposit_count INTEGER NOT NULL DEFAULT 1,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    )""")
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_deposit_race_virtual_window ON deposit_race_virtual_participants(race_started_at)')
 
 
 def _deposit_race_prizes_payload(rows):
@@ -7293,13 +7306,20 @@ async def finalize_expired_deposit_race(con, now=None):
       AND NOT EXISTS (SELECT 1 FROM star_payment_events rf WHERE rf.user_id=d.user_id
         AND rf.event_type='refunded_payment' AND d.charge_id<>'' AND rf.telegram_charge_id=d.charge_id)
     GROUP BY d.user_id ORDER BY deposit_sum_cents DESC,MIN(d.created_at) ASC LIMIT 10""",(started,ends))
-    rows=await cur.fetchall(); cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes')
+    real_rows=await cur.fetchall()
+    cur=await con.execute('SELECT id,display_name,deposit_sum_cents,deposit_count FROM deposit_race_virtual_participants WHERE race_started_at=?',(started,))
+    virtual_rows=await cur.fetchall()
+    combined=[{'user_id':int(r[0]),'name':str(r[3] or r[4] or 'Участник'),'username':str(r[4] or ''),'deposits':int(r[1] or 0),'deposit_sum_cents':int(r[2] or 0),'is_virtual':False,'virtual_id':None} for r in real_rows]
+    combined.extend([{'user_id':-int(r[0]),'name':str(r[1]),'username':'','deposits':int(r[3] or 0),'deposit_sum_cents':int(r[2] or 0),'is_virtual':True,'virtual_id':int(r[0])} for r in virtual_rows])
+    combined.sort(key=lambda x:(-x['deposit_sum_cents'], 1 if x['is_virtual'] else 0, x['user_id']))
+    rows=combined[:10]
+    cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes')
     prize_map={int(x[0]):x for x in await cur.fetchall()}; winners=[]
     for place,row in enumerate(rows,1):
         prize=prize_map.get(place,(place,0,'coins','',''))
-        winners.append({'place':place,'user_id':int(row[0]),'name':str(row[3] or row[4] or 'Участник'),'username':str(row[4] or ''),
-            'deposits':int(row[1] or 0),'deposit_sum_cents':int(row[2] or 0),'reward_cents':int(prize[1] or 0),'prize_type':str(prize[2] or 'coins'),
-            'skin_name':str(prize[3] or ''),'skin_image_url':str(prize[4] or '')})
+        winners.append({'place':place,'user_id':int(row['user_id']),'name':row['name'],'username':row['username'],
+            'deposits':int(row['deposits'] or 0),'deposit_sum_cents':int(row['deposit_sum_cents'] or 0),'is_virtual':bool(row['is_virtual']),'virtual_id':row['virtual_id'],
+            'reward_cents':int(prize[1] or 0),'prize_type':str(prize[2] or 'coins'),'skin_name':str(prize[3] or ''),'skin_image_url':str(prize[4] or '')})
     cur = await con.execute('INSERT INTO deposit_race_completions(started_at,ended_at,winners_json,status,created_at) VALUES(?,?,?,\'processed\',?)',
         (started,now,json.dumps(winners,ensure_ascii=False),now))
     completion_id = int(cur.lastrowid)
@@ -7309,6 +7329,10 @@ async def finalize_expired_deposit_race(con, now=None):
     for winner in winners:
         place = int(winner['place'])
         uid = int(winner['user_id'])
+        if winner.get('is_virtual'):
+            await con.execute("INSERT INTO deposit_race_completion_decisions(completion_id,place,user_id,action,reason,decided_at,telegram_sent) VALUES(?,?,?,'virtual',?,?,1)",
+                (completion_id,place,uid,'Виртуальный участник организатора: место отражено в демонстрационном рейтинге, денежный/скиновый приз не начисляется.',now))
+            continue
         prize_text = 'Приз не настроен'
         if winner.get('prize_type') == 'skin' and winner.get('skin_name'):
             cur = await con.execute(
@@ -7402,7 +7426,13 @@ async def get_deposit_race(user=Depends(authorized_user)):
                         AND d.charge_id<>'' AND rf.telegram_charge_id=d.charge_id
                   )
                 GROUP BY d.user_id ORDER BY deposit_sum_cents DESC, MIN(d.created_at) ASC LIMIT 50""",(started, min(ends or now,now)))
-            rows=await cur.fetchall()
+            real_rows=await cur.fetchall()
+            cur=await con.execute('SELECT id,display_name,avatar_data,deposit_sum_cents,deposit_count FROM deposit_race_virtual_participants WHERE race_started_at=?',(started,))
+            virtual_rows=await cur.fetchall()
+            combined=[{'user_id':int(r['user_id']),'deposit_count':int(r['deposit_count'] or 0),'deposit_sum_cents':int(r['deposit_sum_cents'] or 0),'display_name':str(r['display_name'] or 'Участник'),'username':str(r['username'] or ''),'photo_url':str(r['photo_url'] or ''),'is_virtual':False,'virtual_id':None} for r in real_rows]
+            combined.extend([{'user_id':-int(r[0]),'deposit_count':int(r[4] or 0),'deposit_sum_cents':int(r[3] or 0),'display_name':str(r[1]),'username':'','photo_url':str(r[2] or ''),'is_virtual':True,'virtual_id':int(r[0])} for r in virtual_rows])
+            combined.sort(key=lambda x:(-x['deposit_sum_cents'],1 if x['is_virtual'] else 0,x['user_id']))
+            rows=combined[:50]
         else: rows=[]
         cur=await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM deposit_race_prizes ORDER BY place')
         prizes=_deposit_race_prizes_payload(await cur.fetchall())
@@ -7410,7 +7440,8 @@ async def get_deposit_race(user=Depends(authorized_user)):
     for i,r in enumerate(rows,1):
         leaderboard.append({'place':i,'telegram_id':int(r['user_id']),'name':str(r['display_name'] or r['username'] or 'Участник'),
             'username':str(r['username'] or ''),'avatar':str(r['photo_url'] or ''),
-            'deposits':int(r['deposit_count'] or 0),'deposit_sum_cents':int(r['deposit_sum_cents'] or 0)})
+            'deposits':int(r['deposit_count'] or 0),'deposit_sum_cents':int(r['deposit_sum_cents'] or 0),
+            'is_virtual':bool(r.get('is_virtual',False)),'virtual_id':r.get('virtual_id')})
     mine=next((x for x in leaderboard if x['telegram_id']==uid),None)
     return {'ok':True,'race':{'active':active,'started_at':started,'ends_at':ends,'remaining_seconds':max(0,int(ends-now)) if active else 0},
             'leaderboard':leaderboard,'my_place':mine['place'] if mine else None,
@@ -7445,6 +7476,8 @@ async def admin_deposit_race_decision(completion_id:int,payload:dict,user=Depend
         except Exception: winners=[]
         winner=next((w for w in winners if int(w.get('place',0))==place),None)
         if not winner: await con.rollback(); raise HTTPException(404,'Победитель не найден')
+        if winner.get('is_virtual'):
+            await con.rollback(); raise HTTPException(400,'Виртуальный участник отмечен в результатах, но не может получать реальные призы')
         uid=int(winner['user_id']); cur=await con.execute('SELECT 1 FROM deposit_race_completion_decisions WHERE completion_id=? AND place=?',(completion_id,place))
         if await cur.fetchone(): await con.rollback(); raise HTTPException(409,'Решение по этому призу уже принято')
         if action=='award':
@@ -7495,6 +7528,66 @@ async def admin_stop_deposit_race(user=Depends(authorized_user)):
     require_admin(user); now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
         await ensure_deposit_race_schema(con); await con.execute('UPDATE deposit_race_settings SET active=0,ends_at=MIN(ends_at,?) WHERE id=1',(now,)); await con.commit()
+    return {'ok':True}
+
+
+@app.get('/api/admin/deposit-race/virtual-participants')
+async def admin_list_deposit_race_virtual_participants(user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_deposit_race_schema(con)
+        cur=await con.execute('SELECT started_at FROM deposit_race_settings WHERE id=1')
+        row=await cur.fetchone(); started=float(row[0] or 0) if row else 0
+        cur=await con.execute('SELECT id,display_name,avatar_data,deposit_sum_cents,deposit_count,created_at FROM deposit_race_virtual_participants WHERE race_started_at=? ORDER BY deposit_sum_cents DESC,id',(started,))
+        rows=await cur.fetchall()
+    return {'participants':[{'id':int(r[0]),'name':r[1],'avatar':r[2],'deposit_sum_cents':int(r[3]),'deposits':int(r[4]),'created_at':float(r[5])} for r in rows], 'race_started_at':started}
+
+
+@app.post('/api/admin/deposit-race/virtual-participants')
+async def admin_add_deposit_race_virtual_participant(payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    name=str(payload.get('name') or '').strip()[:48]
+    avatar=str(payload.get('avatar') or '').strip()
+    try:
+        amount=round(float(payload.get('deposit_sum') or 0)*100)
+        count=int(payload.get('deposit_count') or 1)
+    except (TypeError,ValueError,OverflowError): raise HTTPException(400,'Проверь сумму и количество пополнений')
+    if not name or amount<0 or amount>100_000_000_00 or not 1<=count<=1_000_000: raise HTTPException(400,'Проверь имя, сумму и количество пополнений')
+    if avatar and (not avatar.startswith('data:image/') or len(avatar)>500_000): raise HTTPException(400,'Аватар должен быть изображением до 350 КБ')
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con); cur=await con.execute('SELECT started_at,ends_at,active FROM deposit_race_settings WHERE id=1'); cfg=await cur.fetchone()
+        started=float(cfg[0] or 0) if cfg else 0
+        if not started or not bool(cfg[2]) or time.time()>=float(cfg[1] or 0): raise HTTPException(400,'Добавлять виртуальных участников можно только во время активной гонки деперов')
+        cur=await con.execute('INSERT INTO deposit_race_virtual_participants(race_started_at,display_name,avatar_data,deposit_sum_cents,deposit_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',(started,name,avatar,amount,count,now,now))
+        await con.commit(); vid=int(cur.lastrowid)
+    return {'ok':True,'id':vid}
+
+
+@app.put('/api/admin/deposit-race/virtual-participants/{participant_id}')
+async def admin_update_deposit_race_virtual_participant(participant_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    name=str(payload.get('name') or '').strip()[:48]; avatar=str(payload.get('avatar') or '').strip()
+    try: amount=round(float(payload.get('deposit_sum') or 0)*100); count=int(payload.get('deposit_count') or 1)
+    except (TypeError,ValueError,OverflowError): raise HTTPException(400,'Проверь сумму и количество пополнений')
+    if not name or amount<0 or amount>100_000_000_00 or not 1<=count<=1_000_000: raise HTTPException(400,'Проверь имя, сумму и количество пополнений')
+    if avatar and (not avatar.startswith('data:image/') or len(avatar)>500_000): raise HTTPException(400,'Аватар должен быть изображением до 350 КБ')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con)
+        cur=await con.execute('UPDATE deposit_race_virtual_participants SET display_name=?,avatar_data=CASE WHEN ?='' THEN avatar_data ELSE ? END,deposit_sum_cents=?,deposit_count=?,updated_at=? WHERE id=?',(name,avatar,avatar,amount,count,time.time(),participant_id))
+        if cur.rowcount!=1: raise HTTPException(404,'Виртуальный участник не найден')
+        await con.commit()
+    return {'ok':True}
+
+
+@app.delete('/api/admin/deposit-race/virtual-participants/{participant_id}')
+async def admin_delete_deposit_race_virtual_participant(participant_id:int,user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_deposit_race_schema(con)
+        cur=await con.execute('DELETE FROM deposit_race_virtual_participants WHERE id=?',(participant_id,))
+        if cur.rowcount!=1: raise HTTPException(404,'Виртуальный участник не найден')
+        await con.commit()
     return {'ok':True}
 
 
