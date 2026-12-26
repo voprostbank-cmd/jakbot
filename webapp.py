@@ -3623,32 +3623,10 @@ async def cases(user=Depends(authorized_user)):
     except Exception as exc:
         print(f'[JAKONI_CASES] paid catalogue enrichment skipped: {type(exc).__name__}: {exc}')
     await ensure_free_case_catalog()
-    # The storefront uses real CS case artwork from Steam's public market pages.
-    # Cache the resolved CDN URLs so opening the home page does not hit Steam on every refresh.
-    async def resolve_case_image(case):
-        local_image = case.get('case_image_url', '')
-        if local_image:
-            return local_image
-        key = case.get('case_market_name', '')
-        if not key:
-            return ''
-        if key in _case_images:
-            return _case_images[key]
-        try:
-            timeout = aiohttp.ClientTimeout(total=10)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                image = await fetch_steam_case_image(session, key)
-            if image:
-                image = await cache_skin_image(image, key)
-                _case_images[key] = image
-            return image
-        except Exception:
-            return ''
-
-    # Always render both free cases. Their item pool has an independent
-    # fallback and must not disappear when the upgrade catalogue is filtered.
-    storefront_cases = [PROMO_FREE_CASE, DAILY_FREE_CASE] + CASES
-    images = await asyncio.gather(*(resolve_case_image(c) for c in storefront_cases))
+    # Do not make the cases API wait for Steam/CDN artwork lookups.
+    # Artwork is optional: the WebApp has local fallback covers for built-in cases.
+    # A slow external market must never prevent the storefront from rendering.
+    images = [str(c.get('case_image_url') or '') for c in [PROMO_FREE_CASE, DAILY_FREE_CASE] + CASES]
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (int(user['id']),))
         claim = await cur.fetchone()
