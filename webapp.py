@@ -3681,7 +3681,12 @@ async def case_detail(
     user=Depends(authorized_user)
 ):
     await load_custom_cases()
-    await ensure_paid_case_catalog()
+    # Case details must never wait for an external LIS-SKINS/Steam catalogue.
+    # The storefront endpoint already treats paid-catalogue enrichment as best-effort.
+    try:
+        await ensure_paid_case_catalog()
+    except Exception as exc:
+        print(f'[JAKONI_CASE_DETAIL] paid catalogue enrichment skipped: {type(exc).__name__}: {exc}')
     case = next(
         (c for c in (CASES + [PROMO_FREE_CASE, DAILY_FREE_CASE]) if c['id'] == case_id),
         None
@@ -3733,7 +3738,9 @@ async def case_detail(
             'id': case['id'],
             'name': case['name'],
             'emoji': case['emoji'],
-            'image_url': case.get('case_image_url') or await get_case_image(case['name']),
+            # Do not perform a Steam HTTP request while opening a case.
+            # Use a locally configured artwork URL; the frontend has a local fallback.
+            'image_url': case.get('case_image_url') or '',
             'price_cents': case['price'],
             'color': case['color'],
             'min_cents': (
